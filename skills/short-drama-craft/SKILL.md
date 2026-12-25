@@ -15,6 +15,16 @@ license: MIT
 
 本技能沉淀自真实多轮 AI 真人古装短剧制片与抖音竖屏精修全周期，不讲空泛理论，只执行**能直接挡住翻车的硬规则与可验证门禁**。
 
+## 实战效果预览
+
+![《明光殿伏刀》抖音 9:16 竖屏精华版成片实拍](../../assets/mingguangdian-vertical-showcase.jpg)
+
+![《明光殿伏刀》门禁修复前后对比](../../assets/mingguangdian-before-after-cases.jpg)
+
+![双层抖动光流诊断与修复曲线及插值帧目检](../../assets/motion-jitter-and-pulldown-qc.jpg)
+
+![《兴教门之变》门禁修复前后对比](../../assets/before-after-cases.jpg)
+
 > 按需加载四份专项参考文档，保持上下文精炼：
 > - 架构立项与防翻车路线：[制片复盘与方法论](./references/postmortem-and-methodology.md)
 > - 道具比例、伤口连戏与原声勘误：[连戏与道具物理门禁](./references/continuity-and-prop-gates.md)
