@@ -19,6 +19,7 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import shutil
 import subprocess as sp
@@ -153,6 +154,14 @@ def expand_targets(items: list[Path]) -> list[Path]:
     return out
 
 
+def file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def ensure_backup(src: Path, backup_dir: Path) -> Path:
     backup_dir.mkdir(parents=True, exist_ok=True)
     bak = backup_dir / src.name
@@ -162,8 +171,30 @@ def ensure_backup(src: Path, backup_dir: Path) -> Path:
     return bak
 
 
-def fix_clip(src: Path, backup_dir: Path, dup_phase: int, mode: str, cut_arg: str, crf: int) -> None:
-    bak = ensure_backup(src, backup_dir)
+def fix_clip(src: Path, backup_dir: Path, dup_phase: int, mode: str, cut_arg: str, crf: int, reprocess: bool = False) -> None:
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    bak = backup_dir / src.name
+    sha_marker = backup_dir / f"{src.name}.out_sha256"
+    src_sha = file_sha256(src)
+
+    already_fixed = bak.exists() and sha_marker.is_file() and src_sha == sha_marker.read_text(encoding="utf-8").strip()
+    if already_fixed and not reprocess:
+        print(f"  [SKIP] {src.name}: already de-juddered (pass --reprocess to re-encode from backup)", flush=True)
+        return
+
+    if not (reprocess and bak.exists()):
+        if bak.exists():
+            bak_sha = file_sha256(bak)
+            if bak_sha != src_sha:
+                prev = backup_dir / f"{src.stem}.prev-{bak_sha[:8]}{src.suffix}"
+                if not prev.exists():
+                    shutil.move(str(bak), str(prev))
+                shutil.copy2(src, bak)
+                print(f"  [BACKUP-REFRESH] {src.name} -> {bak} (archived old backup to {prev.name})", flush=True)
+        else:
+            shutil.copy2(src, bak)
+            print(f"  [BACKUP] {src.name} -> {bak}", flush=True)
+
     n_frames = probe_nb_frames(bak)
     has_audio = has_audio_stream(bak)
     mi_filter = MODES[mode]
@@ -221,6 +252,7 @@ def fix_clip(src: Path, backup_dir: Path, dup_phase: int, mode: str, cut_arg: st
         if n_out != n_frames:
             raise RuntimeError(f"{src.name}: frame count mismatch {n_frames} -> {n_out}")
         os.replace(tmp_out, src)
+        sha_marker.write_text(file_sha256(src) + "\n", encoding="utf-8")
         seg_desc = "single" if len(segments) == 1 else f"cuts={cut_frames}"
         print(f"  [OK] {src.name}: {n_frames} -> {n_out} frames (mode={mode}, {seg_desc})", flush=True)
     finally:
@@ -238,6 +270,7 @@ def main() -> int:
     ap.add_argument("--mode", choices=sorted(MODES.keys()), default="aobmc", help="minterpolate preset (default: aobmc).")
     ap.add_argument("--cut-frames", default="auto", help="Hard-cut start frame indices (comma-separated), 'auto', or 'none'.")
     ap.add_argument("--crf", type=int, default=14, help="x264 CRF for re-encoded video (default: 14).")
+    ap.add_argument("--reprocess", action="store_true", help="Re-encode from existing backup even if target was already de-juddered (e.g. when changing --mode or --cut-frames).")
     args = ap.parse_args()
 
     if args.scan:
@@ -258,7 +291,7 @@ def main() -> int:
     targets = expand_targets(args.fix)
     for p in targets:
         bdir = args.backup_dir if args.backup_dir is not None else (p.parent / "orig_pre_of")
-        fix_clip(p, bdir, dup_phase=args.dup_phase, mode=args.mode, cut_arg=args.cut_frames, crf=args.crf)
+        fix_clip(p, bdir, dup_phase=args.dup_phase, mode=args.mode, cut_arg=args.cut_frames, crf=args.crf, reprocess=args.reprocess)
     return 0
 
 

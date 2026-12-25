@@ -2,9 +2,13 @@
 
 AI 真人短剧制作与抖音/竖屏精华剪辑实战技能包（Agent Skill）。
 
-本仓库基于两部完整真人古装历史短剧的实战打磨——**《兴教门之变》**（后唐洛阳 · 10 分钟后期配音翻车复盘 → 3 分钟原生音画同出 + 抖音 9:16 精华版 v1–v8）与**《明光殿伏刀》**（北魏洛阳 · v1–v6 建筑/器物考据、定制纯器乐余弦闪避混音与双层光流去抖）——把踩过的真实深坑、场景化提示词规则、自动化检查脚本与 FFmpeg 工程模板沉淀为一份可直接给 AI Agent（Claude Code / Codex / Antigravity / OpenClaw 等）加载执行的标准 Skill。
+本仓库基于三部跨题材真人短剧的实战打磨——**《兴教门之变》**（后唐洛阳 · 10 分钟后期配音翻车复盘 → 3 分钟原生音画同出 + 抖音 9:16 精华版 v1–v8）、**《明光殿伏刀》**（北魏洛阳 · v1–v6 建筑/器物考据、定制纯器乐余弦闪避混音与双层光流去抖）与**《泳池边的收购案》**（现代热带黑色幽默商战 · v1–v4 真人原照去 UI 锁脸、多机位坐姿空间母版、1D 直轨推拉门、切出大景与实时航拍画中画全员在场锁及字速盲听门禁）——把踩过的真实深坑、场景化提示词规则、自动化检查脚本与 FFmpeg 工程模板沉淀为一份可直接给 AI Agent（Claude Code / Codex / Antigravity / OpenClaw 等）加载执行的标准 Skill。
 
-## 双片成片总览（同一套 Skill · 两种朝代气质）
+## 三片成片总览（同一套 Skill · 横跨古装战争、宫廷权谋与真人原照现代喜剧）
+
+**《泳池边的收购案》抖音 9:16 竖屏成片（v4 · 真人原照 1:1 锁脸 + 坐姿母版 + 1D 直轨推拉门 + 航拍单锁 + 静音带货终局）**
+
+![《泳池边的收购案》抖音 9:16 竖屏成片实拍抽帧](./assets/jinlaohu-vertical-showcase.jpg)
 
 **《明光殿伏刀》抖音 9:16 竖屏精华版（v6 · 北魏洛阳 · 四幕定制纯器乐 + 动态闪避 + 双层光流去抖）**
 
@@ -38,33 +42,44 @@ AI 真人短剧制作与抖音/竖屏精华剪辑实战技能包（Agent Skill�
 
 ![场景四：三级定妆设定板到横竖双端交付闭环](./assets/scenario-4-lookdev-to-dual-master.jpg)
 
+### 场景五：真人原照 1:1 锁脸现代剧、坐姿空间母版 & 大景/画中画全员在场锁
+解决手机相册截图带 UI 污染、混传 `first_frame` 与 `reference_image` 触发 `2013` 互斥报错、多轮正反打越轴坐错椅子/丢茶几、切出大景椅位变空、平板突变支架及俯拍藤椅落入泳池水中；通过原照去 UI 双裁切、`IMG-*-SEAT-MASTER` 坐姿空间母版、四人参考大景、水陆分区与 `<= 6.2` 字/秒对白甜区稳住全片连续性与清晰国语：
+
+![场景五：真人原照 1:1 锁脸现代剧与多机位空间连续性锁定](./assets/scenario-5-modern-photo-and-spatial-lock.jpg)
+
 ---
 
 ## 硬核质检门禁实证（翻车拦截与零成本光流去抖）
 
-### 1. 门禁拦截前后对比（刚性笔杆折断幻觉 / 灰木破庙门 / 现代红骰子穿越）
+### 1. 门禁拦截前后对比（坐姿越轴跳位 / 双向门悬浮门栓 / 直升机下空椅 / 航拍屏独坐）
+
+![《泳池边的收购案》门禁修复前后对比](./assets/jinlaohu-before-after-cases.jpg)
+
+### 2. 门禁拦截前后对比（刚性笔杆折断幻觉 / 灰木破庙门 / 现代红骰子穿越）
 
 ![《明光殿伏刀》门禁修复前后对比](./assets/mingguangdian-before-after-cases.jpg)
 
-### 2. 门禁拦截前后对比（玩具弓比例漂移 / 跨镜掉甲 / 9:16 前景断弦穿帮）
+### 3. 门禁拦截前后对比（玩具弓比例漂移 / 跨镜掉甲 / 9:16 前景断弦穿帮）
 
 ![《兴教门之变》门禁修复前后对比](./assets/before-after-cases.jpg)
 
-### 3. 双层抖动光流诊断与零成本修复（`yuv420p` 裁切回跳 + `18→24fps` 3:4 抽帧死帧）
+### 4. 双层抖动光流诊断与零成本修复（`yuv420p` 裁切回跳 + `18→24fps` 3:4 抽帧死帧）
 
 ![双层抖动光流诊断与修复曲线及插值帧目检](./assets/motion-jitter-and-pulldown-qc.jpg)
 
-### 4. 全片核心道具横向一致性通检（1.05m 鎏金环首横刀 & 1.6m 黑角强弓）
+### 5. 全片坐姿空间连续性与核心道具横向通检
+
+![《泳池边的收购案》多机位坐姿与场景地标全片横向连续性通检](./assets/jinlaohu-seating-continuity-audit.jpg)
 
 ![《明光殿伏刀》全片横刀一致性横向审计](./assets/mingguangdian-hengdao-prop-audit.jpg)
 
 ![《兴教门之变》全片弓比例一致性横向审计](./assets/full-film-prop-audit.jpg)
 
-### 5. 16:9 → 9:16 绿框标尺预检与双人有动机横摇（`prop_audit_sheet.py --crop-9x16` 实出）
+### 6. 16:9 → 9:16 绿框标尺预检与双人有动机横摇（`prop_audit_sheet.py --crop-9x16` 实出）
 
 ![16:9 转 9:16 动态裁切与标尺预检](./assets/crop-9x16-pan-precheck.jpg)
 
-### 6. 激战 → 室内重伤“三拍时空过渡”与因果补链实拍
+### 7. 激战 → 室内重伤“三拍时空过渡”与因果补链实拍
 
 ![三拍时空过渡与因果补链实拍](./assets/narrative-transition-funnel.jpg)
 
@@ -95,16 +110,20 @@ cp -R short-drama-craft-skill/skills/short-drama-craft ~/.claude/skills/
 short-drama-craft-skill/
 ├── README.md
 ├── LICENSE
-├── assets/                                          # 双片剧照、场景能力对照、前后对比与光流曲线（无 EXIF）
+├── assets/                                          # 三片剧照、五场景能力对照、前后对比与光流曲线（无 EXIF）
+│   ├── jinlaohu-vertical-showcase.jpg
 │   ├── mingguangdian-vertical-showcase.jpg
 │   ├── hero-vertical-showcase.jpg
 │   ├── scenario-1-architecture-and-chamber.jpg
 │   ├── scenario-2-action-and-ensemble.jpg
 │   ├── scenario-3-transition-and-finale.jpg
 │   ├── scenario-4-lookdev-to-dual-master.jpg
+│   ├── scenario-5-modern-photo-and-spatial-lock.jpg
+│   ├── jinlaohu-before-after-cases.jpg
 │   ├── mingguangdian-before-after-cases.jpg
 │   ├── before-after-cases.jpg
 │   ├── motion-jitter-and-pulldown-qc.jpg
+│   ├── jinlaohu-seating-continuity-audit.jpg
 │   ├── mingguangdian-hengdao-prop-audit.jpg
 │   ├── full-film-prop-audit.jpg
 │   ├── crop-9x16-pan-precheck.jpg
@@ -113,13 +132,13 @@ short-drama-craft-skill/
     └── short-drama-craft/
         ├── SKILL.md                                 # 场景化执行手册与六道强制门禁（纯文本，适合 Agent 加载）
         ├── references/
-        │   ├── postmortem-and-methodology.md        # 音画同出复盘、0%旁白、小群像、建筑/器物考据与配乐避审
-        │   ├── continuity-and-prop-gates.md         # 道具比例锁、刚体折断幻觉、四元受创锚定、拆拼与原声勘误
+        │   ├── postmortem-and-methodology.md        # 音画同出复盘、原照锁脸、字速盲听、古建器物考据与配乐避审
+        │   ├── continuity-and-prop-gates.md         # 道具比例锁、坐姿母版、大景/画中画全员锁、1D推拉门与刚体避坑
         │   ├── narrative-editing-gates.md           # 因果台词依赖审计、时空三拍过渡、情感收束与消除跳切
         │   └── vertical-mastering-and-qc.md         # 双层抖动光流修复、余弦闪避、安全区字幕、FFmpeg 9.x与双轨验收
         └── scripts/
-            ├── audit_drama_plan.py                  # 自动检查提示词连戏风险与竖屏计划（含折断幻觉、微摇抖动）
-            ├── dejudder_pulldown.py                 # 扫描并分段光流修复 AI 视频 18→24fps 3:4 抽帧死帧
+            ├── audit_drama_plan.py                  # 自动检查提示词与竖屏计划（含字速、推拉门、水陆分区、微摇与跳切）
+            ├── dejudder_pulldown.py                 # 扫描并分段光流修复 AI 视频 3:4 抽帧死帧（SHA-256 防旧备份误覆盖）
             ├── prop_audit_sheet.py                  # 生成全片道具/构图横向对比图（含 9:16 裁切框与标尺预览）
             ├── speech_envelope.py                   # 输出 0.25s 音频 RMS 包络、对白起止点与合生视频单帧切点
             └── vertical_cut_template.py             # 16:9→1080×1920 竖屏锁中心/2×yuv444p余弦横摇与 -14 LUFS 母带模板
@@ -133,7 +152,7 @@ short-drama-craft-skill/
 # 1. 检测对白起止时间与多镜合生视频的精确切点（兼容无音轨静音镜头）
 python3 skills/short-drama-craft/scripts/speech_envelope.py clip.mp4 --scene-cuts
 
-# 2. 批量体检提示词与竖屏剪辑计划（拦截玩具武器、折断幻觉、闭口锁、微摇抖动、跳切与悬空句）
+# 2. 批量体检提示词与竖屏剪辑计划（拦截玩具武器、折断幻觉、超速对白、合页门悬浮栓、俯拍桌椅入水、微摇抖动与悬空句）
 python3 skills/short-drama-craft/scripts/audit_drama_plan.py \
   --prompts prompts.md --plan vertical_plan.json --base-dir ./EP001
 
@@ -141,7 +160,7 @@ python3 skills/short-drama-craft/scripts/audit_drama_plan.py \
 python3 skills/short-drama-craft/scripts/prop_audit_sheet.py \
   --spec audit_spec.json --out prop_audit.jpg --crop-9x16
 
-# 4. 扫描并修复 AI 源片 18→24fps 3:4 抽帧顿挫（自动备份、按硬切点隔离、音轨无损直拷贝）
+# 4. 扫描并修复 AI 源片 18→24fps 3:4 抽帧顿挫（SHA-256 防重抽新片被旧备份覆盖、硬切点隔离、音轨无损直拷贝）
 python3 skills/short-drama-craft/scripts/dejudder_pulldown.py --scan ./videos/
 python3 skills/short-drama-craft/scripts/dejudder_pulldown.py --fix ./videos/clipA.mp4 --backup-dir ./videos/orig_pre_of
 

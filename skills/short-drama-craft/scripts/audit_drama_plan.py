@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 LONG_PROP_RE = re.compile(
-    r"\b(?:bow|war\s+bow|longbow|recurve\s+bow|spear|halberd|lance|staff|pike)\b|战弓|硬弓|强弓|长弓|角弓|长枪|长矛|长戟",
+    r"\b(?:bow|war\s+bow|longbow|recurve\s+bow|spear|halberd|lance|staff(?!\s+(?:id\b|badge\b|card\b|lanyard\b|member\b))|pike)\b|战弓|硬弓|强弓|长弓|角弓|长枪|长矛|长戟",
     re.I,
 )
 CLOSEUP_RE = re.compile(
@@ -55,7 +55,30 @@ FRACTURE_ACTION_RE = re.compile(
     re.I,
 )
 RIGID_PROP_RE = re.compile(
-    r"\b(?:brush|pen|arrow|shaft|sword|blade|saber|spear|staff)\b|毛笔|笔杆|箭杆|横刀|长剑|木棍",
+    r"\b(?:brush|pen|arrow|shaft|sword|blade|saber|spear|staff(?!\s+(?:id\b|badge\b|card\b|lanyard\b|member\b)))\b|毛笔|笔杆|箭杆|横刀|长剑|木棍",
+    re.I,
+)
+
+DURATION_LINE_RE = re.compile(r"(?:-\s*时长：\s*|duration:\s*)(\d+)\s*s\b", re.I)
+DIALOGUE_TAG_RE = re.compile(r"<d>(.*?)</d>", re.S)
+LAUGH_MOD_RE = re.compile(r"\b(?:chuckl\w*|laugh\w*|giggl\w*)\b", re.I)
+
+GATE_RE = re.compile(r"\bgate\b|铁门|栅门", re.I)
+GATE_CLOSE_RE = re.compile(r"\b(?:slam\w*|shut|clos\w*|lock\w*)\b|关上|推合|落锁|锁死", re.I)
+GATE_BOLT_RE = re.compile(r"\b(?:bolt|latch|deadbolt)\b|门栓|插销", re.I)
+GATE_SAFE_RE = re.compile(
+    r"\b(?:slid(?:e|es|ing)|track|rail|unobstructed|open\s+\d*\s*cm\s+gap|zero\s+floating)\b|推拉|滑轨|底轨|导轨|空旷|门缝",
+    re.I,
+)
+
+AERIAL_VIEW_RE = re.compile(
+    r"\b(?:top-down|overhead\s+(?:view|shot|angle|drone|satellite|camera|feed|map|close-?up)|aerial|satellite|drone)\b|俯拍|航拍|卫星",
+    re.I,
+)
+POOL_RE = re.compile(r"\b(?:swimming\s+pool|pool)\b|泳池", re.I)
+PATIO_FURNITURE_RE = re.compile(r"\b(?:chair\w*|armchair\w*|rattan\s+table|coffee\s+table)\b|藤椅|藤桌|茶几", re.I)
+DRY_DECK_LOCK_RE = re.compile(
+    r"\b(?:dry\b|not\s+inside\s+the\s+(?:swimming\s+)?pool|not\s+in\s+water|no\s+chairs\s+in\s+water|outside\s+the\s+water)\b|干爽|严禁落入水中|不在水里",
     re.I,
 )
 
@@ -138,6 +161,47 @@ def audit_prompts_file(path: Path, findings: list[dict]) -> int:
                 "RIGID_PROP_FRACTURE",
                 uid,
                 "Snapping a thin rigid prop in half mid-shot often hallucinates twin tips/extra hands; prefer intact release/drop + crisp foley or a cutaway to separated halves.",
+            )
+
+        # 5. Excessive same_pass Mandarin speech rate / chuckle modifier before <d>
+        dur_m = DURATION_LINE_RE.search(sec)
+        dlg_m = DIALOGUE_TAG_RE.search(sec)
+        if dur_m and dlg_m:
+            dur = int(dur_m.group(1))
+            spoken = dlg_m.group(1)
+            cjk = count_cjk(spoken)
+            if dur > 0 and cjk > 0:
+                rate = cjk / dur
+                pre_dlg = sec[: dlg_m.start()]
+                has_laugh = bool(LAUGH_MOD_RE.search(pre_dlg))
+                if rate > 7.25 or (rate > 6.5 and has_laugh):
+                    laugh_note = " with laugh/chuckle modifier before <d>" if has_laugh else ""
+                    add_finding(
+                        findings,
+                        "WARN",
+                        "DIALOGUE_SPEECH_RATE",
+                        uid,
+                        f"Dense dialogue ({cjk} CJK chars in {dur}s = {rate:.2f} chars/s{laugh_note}) risks fluent pseudo-phonetic gibberish in same_pass audio; tighten to <= 6.2 chars/s, remove laugh modifiers before <d>, and audition full-film WAV.",
+                    )
+
+        # 6. Double-hinged gate closing + bolt hallucination risk
+        if GATE_RE.search(sec) and GATE_CLOSE_RE.search(sec) and GATE_BOLT_RE.search(sec) and not GATE_SAFE_RE.search(sec):
+            add_finding(
+                findings,
+                "WARN",
+                "GATE_MECHANISM_HALLUCINATION",
+                uid,
+                "Gate closing prompt references a bolt/latch without 1D sliding track or clear open-gap constraint (risks V-angled leaves and floating/shrinking bolts); use a flat 1D ground-rail sliding gate with unobstructed open gap.",
+            )
+
+        # 7. Aerial/overhead pool + patio furniture bleed risk
+        if AERIAL_VIEW_RE.search(sec) and POOL_RE.search(sec) and PATIO_FURNITURE_RE.search(sec) and not DRY_DECK_LOCK_RE.search(sec):
+            add_finding(
+                findings,
+                "WARN",
+                "AERIAL_WATER_FURNITURE_BLEED",
+                uid,
+                "Aerial/overhead pool shot with chairs/tables lacks an explicit dry-deck / not-in-water partition (risks placing furniture and people inside the pool water).",
             )
     return checked
 
