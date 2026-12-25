@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+"""Reusable 16:9 -> 1080x1920 9:16 Douyin/TikTok vertical mastering pipeline.
+
+Key engineering defaults baked in from real production lessons:
+- Per-shot subject-tracked animated crop (`cx0 -> cx1`, optional `zoom >= 1.12` punch-in)
+- Douyin/TikTok UI safe zone: x in [60..960] (cx=510), y in [150..1480], subtitle baseline y=1430
+- Pillow RGBA overlays for crisp CJK titles/subtitles (works even without ffmpeg libass/drawtext)
+- FFmpeg 9.x compliant (`-fps_mode cfr`, never deprecated `-vsync`)
+- Two-pass EBU R128 loudnorm targeting I=-14 LUFS / TP=-1.6 dBTP so post-AAC true peak stays <= -1.0 dBTP
+- Multi-act underscore music with optional silent finale act + companion `.srt`
+
+Example config (`vertical_plan.json`):
+{
+  "fps": 24,
+  "hook_card": {
+    "duration": 1.82,
+    "fade_start": 1.42,
+    "tag": "公元926年 · 示例副标",
+    "title": "主 标 题",
+    "subtitle": "一句话钩子副标题"
+  },
+  "music": {
+    "1": {"file": "music/act1.mp3", "start": 0.0, "gain_db": -14.0},
+    "2": {"file": "music/act2.mp3", "start": 12.0, "gain_db": -14.5},
+    "3": {"file": "music/act3.mp3", "start": 0.0, "gain_db": -7.5}
+  },
+  "clips": [
+    {
+      "id": "D01",
+      "file": "videos/shot01.mp4",
+      "in": 0.0,
+      "out": 2.5,
+      "cx0": 0.50,
+      "cx1": 0.50,
+      "zoom": 1.0,
+      "act": 1,
+      "fade_in": 0.0,
+      "fade_out": 0.0,
+      "cues": [
+        {"rel_start": 0.4, "rel_end": 2.3, "lines": ["第一行台词", "第二行台词"]}
+      ]
+    }
+  ]
+}
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess as sp
+import tempfile
+from pathlib import Path
+from PIL import Image, ImageDraw, ImageFont
+
+W, H = 1080, 1920
+SAFE_CX = 510       # midpoint of Douyin safe horizontal span [60..960]
+SUB_MAX_W = 820     # keeps text strictly inside [100..920]
+SUB_BASELINE_Y = 1430
+
+
+def load_font(size: int, style: str = "bold", custom_font: str | None = None) -> ImageFont.FreeTypeFont:
+    if custom_font and Path(custom_font).is_file():
+        return ImageFont.truetype(custom_font, size)
+    if style == "serif":
+        for p, idx in [
+            ("/System/Library/Fonts/Supplemental/Songti.ttc", 6),
+            ("/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc", 0),
+        ]:
+            if Path(p).is_file():
+                try:
+                    return ImageFont.truetype(p, size, index=idx)
+                except Exception:
+                    return ImageFont.truetype(p, size)
+    for p, idx in [
+        ("/System/Library/Fonts/Hiragino Sans GB.ttc", 2 if style == "bold" else 0),
+        ("/System/Library/Fonts/STHeiti Medium.ttc", 0),
+        ("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", 0),
+        ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 0),
+    ]:
+        if Path(p).is_file():
+            try:
+                return ImageFont.truetype(p, size, index=idx)
+            except Exception:
+                return ImageFont.truetype(p, size)
+    raise RuntimeError("No usable TrueType font found; pass --font /path/to/font.ttf")
+
+
+def probe_size(path: Path) -> tuple[int, int]:
+    out = sp.check_output(
+        [
+            "ffprobe", "-v", "error",
+            "-select_streams", "v:0",
+            "-show_entries", "stream=width,height",
+            "-of", "csv=p=0:s=x",
+            str(path),
+        ],
+        text=True,
+    ).strip()
+    w, h = out.split("x")
+    return int(w), int(h)
+
+
+def render_hook_card(card: dict, out_path: Path, custom_font: str | None = None) -> None:
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    for y in range(150, 440):
+        alpha = int(125 * (1.0 - abs(y - 285) / 155.0))
+        if alpha > 0:
+            draw.line([(0, y), (W, y)], fill=(8, 10, 14, alpha))
+
+    f_tag = load_font(30, "regular", custom_font)
+    f_title = load_font(74, "serif", custom_font)
+    f_sub = load_font(36, "bold", custom_font)
+
+    def draw_centered(y: int, txt: str, font, fill, stroke_w=3) -> int:
+        bb = draw.textbbox((0, 0), txt, font=font, stroke_width=stroke_w)
+        tw = bb[2] - bb[0]
+        x = SAFE_CX - tw // 2 - bb[0]
+        draw.text((x + 2, y + 3), txt, font=font, fill=(0, 0, 0, 150), stroke_width=stroke_w, stroke_fill=(0, 0, 0, 130))
+        draw.text((x, y), txt, font=font, fill=fill, stroke_width=stroke_w, stroke_fill=(10, 10, 14, 235))
+        return bb[3] - bb[1]
+
+    y = 195
+    if card.get("tag"):
+        y += draw_centered(y, card["tag"], f_tag, (238, 206, 138, 250), stroke_w=2) + 14
+    if card.get("title"):
+        y += draw_centered(y, card["title"], f_title, (255, 255, 255, 255), stroke_w=4) + 18
+    draw.rectangle([SAFE_CX - 190, y, SAFE_CX + 190, y + 2], fill=(232, 194, 118, 220))
+    y += 16
+    if card.get("subtitle"):
+        draw_centered(y, card["subtitle"], f_sub, (248, 236, 210, 255), stroke_w=3)
+    img.save(out_path)
+
+
+def render_sub_png(lines: list[str], out_path: Path, custom_font: str | None = None) -> None:
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    font = load_font(54, "bold", custom_font)
+    stroke_w, line_gap = 4, 16
+
+    boxes = [draw.textbbox((0, 0), ln, font=font, stroke_width=stroke_w) for ln in lines]
+    widths = [b[2] - b[0] for b in boxes]
+    heights = [b[3] - b[1] for b in boxes]
+    if max(widths) > SUB_MAX_W:
+        font = load_font(max(38, int(54 * SUB_MAX_W / max(widths))), "bold", custom_font)
+        boxes = [draw.textbbox((0, 0), ln, font=font, stroke_width=stroke_w) for ln in lines]
+        widths = [b[2] - b[0] for b in boxes]
+        heights = [b[3] - b[1] for b in boxes]
+
+    total_h = sum(heights) + line_gap * (len(lines) - 1)
+    cur_y = SUB_BASELINE_Y - total_h
+    for ln, lw, lh, box in zip(lines, widths, heights, boxes):
+        x = SAFE_CX - lw // 2 - box[0]
+        y = cur_y - box[1]
+        draw.text((x + 2, y + 4), ln, font=font, fill=(0, 0, 0, 155), stroke_width=stroke_w, stroke_fill=(0, 0, 0, 130))
+        draw.text((x, y), ln, font=font, fill=(255, 255, 255, 255), stroke_width=stroke_w, stroke_fill=(14, 14, 18, 245))
+        cur_y += lh + line_gap
+    img.save(out_path)
+
+
+def fmt_srt(sec: float) -> str:
+    ms = max(0, int(round(sec * 1000)))
+    h, ms = divmod(ms, 3600_000)
+    m, ms = divmod(ms, 60_000)
+    s, ms = divmod(ms, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def resolve_path(p: str, base_dir: Path) -> Path:
+    path = Path(p)
+    return path if path.is_absolute() else (base_dir / path).resolve()
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Build 1080x1920 9:16 Douyin/TikTok master + .srt from JSON plan.")
+    ap.add_argument("--config", type=Path, required=True, help="JSON edit plan path.")
+    ap.add_argument("--out", type=Path, required=True, help="Output MP4 path (companion .srt written alongside).")
+    ap.add_argument("--base-dir", type=Path, default=None, help="Base dir for relative media paths (default: config parent).")
+    ap.add_argument("--font", help="Optional custom TrueType font path.")
+    args = ap.parse_args()
+
+    cfg = json.loads(args.config.read_text(encoding="utf-8"))
+    base_dir = args.base_dir.resolve() if args.base_dir else args.config.resolve().parent
+    fps = int(cfg.get("fps", 24))
+    clips = cfg["clips"]
+    music_cfg = cfg.get("music", {})
+    hook_card = cfg.get("hook_card")
+
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    out_srt = args.out.with_suffix(".srt")
+
+    with tempfile.TemporaryDirectory(prefix="vertical_cut_") as td:
+        tmp = Path(td)
+        seg_files: list[Path] = []
+        cues: list[tuple[float, float, list[str]]] = []
+        act_spans: dict[str, list[float]] = {}
+        cursor = 0.0
+
+        print(f"=== 1. Per-shot 9:16 reframing ({W}x{H} @ {fps}fps CFR) ===", flush=True)
+        for idx, cl in enumerate(clips):
+            cid = cl.get("id", f"S{idx + 1:02d}")
+            src = resolve_path(cl["file"], base_dir)
+            src_w, src_h = probe_size(src)
+            t0, t1 = float(cl["in"]), float(cl["out"])
+            dur = round(t1 - t0, 3)
+            cx0, cx1 = float(cl.get("cx0", 0.5)), float(cl.get("cx1", cl.get("cx0", 0.5)))
+            zoom = max(1.0, float(cl.get("zoom", 1.0)))
+
+            # Preserve exact 9:16 source aspect window
+            base_cw = src_h * 9.0 / 16.0
+            cw = int(round((base_cw / zoom) / 2) * 2)
+            ch = int(round((src_h / zoom) / 2) * 2)
+            cy = int(round((src_h - ch) * 0.32))
+            max_x = max(0.0, src_w - cw)
+            x0 = max(0.0, min(max_x, cx0 * src_w - cw / 2.0))
+            x1 = max(0.0, min(max_x, cx1 * src_w - cw / 2.0))
+            x_expr = f"{x0:.1f}" if abs(x1 - x0) < 0.5 else f"{x0:.1f}+({x1 - x0:.1f})*min(1\\,t/{dur:.3f})"
+
+            fades = []
+            if float(cl.get("fade_in", 0.0)) > 0:
+                fades.append(f"fade=t=in:st=0:d={float(cl['fade_in']):.3f}")
+            if float(cl.get("fade_out", 0.0)) > 0:
+                fo = float(cl["fade_out"])
+                fades.append(f"fade=t=out:st={max(0.0, dur - fo):.3f}:d={fo:.3f}")
+            fade_tail = ("," + ",".join(fades)) if fades else ""
+
+            afade_out = max(0.02, float(cl.get("audio_fade_out", 0.02)))
+            vf = (
+                f"crop={cw}:{ch}:{x_expr}:{cy},"
+                f"scale={W}:{H}:flags=lanczos,"
+                f"unsharp=5:5:0.38:3:3:0.0,"
+                f"noise=alls=4:allf=t+u,"
+                f"fps={fps},format=yuv420p"
+                f"{fade_tail}"
+            )
+            af = (
+                f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                f"afade=t=in:st=0:d=0.02,afade=t=out:st={max(0.0, dur - afade_out):.3f}:d={afade_out:.3f}"
+            )
+            seg_out = tmp / f"{idx:03d}_{cid}.mp4"
+            sp.run(
+                [
+                    "ffmpeg", "-y", "-v", "error",
+                    "-ss", f"{t0:.3f}", "-i", str(src), "-t", f"{dur:.3f}",
+                    "-vf", vf, "-af", af,
+                    "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-pix_fmt", "yuv420p",
+                    "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+                    "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
+                    str(seg_out),
+                ],
+                check=True,
+            )
+            seg_files.append(seg_out)
+
+            act_key = str(cl.get("act", "1"))
+            if act_key not in act_spans:
+                act_spans[act_key] = [cursor, cursor + dur]
+            else:
+                act_spans[act_key][1] = cursor + dur
+
+            for cue in cl.get("cues", []):
+                cs = round(cursor + float(cue["rel_start"]), 3)
+                ce = round(min(cursor + dur, cursor + float(cue["rel_end"])), 3)
+                cues.append((cs, ce, list(cue["lines"])))
+
+            print(f"  {cid:8s} {dur:5.2f}s @ {cursor:6.2f}s (x={x0:.0f}->{x1:.0f}, z={zoom:.2f})", flush=True)
+            cursor = round(cursor + dur, 3)
+
+        print(f"=== 2. Concatenating {len(seg_files)} clips (total {cursor:.2f}s) ===", flush=True)
+        concat_txt = tmp / "concat.txt"
+        concat_txt.write_text("\n".join(f"file '{p}'" for p in seg_files), encoding="utf-8")
+        joined_mkv = tmp / "joined.mkv"
+        sp.run(
+            ["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(concat_txt), "-c:v", "copy", "-c:a", "pcm_s16le", str(joined_mkv)],
+            check=True,
+        )
+
+        print("=== 3. Multi-act music mix & two-pass -14.0 LUFS / -1.6 dBTP mastering ===", flush=True)
+        mixed_wav = tmp / "mixed.wav"
+        active_acts = [(k, music_cfg[k], act_spans[k]) for k in sorted(music_cfg.keys()) if k in act_spans]
+        if active_acts:
+            m_cmd = ["ffmpeg", "-y", "-v", "error", "-i", str(joined_mkv)]
+            fc_parts = []
+            mix_tags = ["[0:a]"]
+            for m_idx, (act_k, m_spec, (a_s, a_e)) in enumerate(active_acts, 1):
+                m_file = resolve_path(m_spec["file"], base_dir)
+                m_cmd.extend(["-i", str(m_file)])
+                span = max(0.2, a_e - a_s)
+                m_start = float(m_spec.get("start", 0.0))
+                gain_db = float(m_spec.get("gain_db", -14.0))
+                tag = f"[m{m_idx}]"
+                fc_parts.append(
+                    f"[{m_idx}:a]atrim=start={m_start:.3f}:duration={span:.3f},asetpts=PTS-STARTPTS,"
+                    f"volume={gain_db}dB,afade=t=in:st=0:d=0.35,afade=t=out:st={max(0.0, span - 0.35):.3f}:d=0.35,"
+                    f"adelay={int(a_s * 1000)}|{int(a_s * 1000)}{tag}"
+                )
+                mix_tags.append(tag)
+            fc_parts.append(f"{''.join(mix_tags)}amix=inputs={len(mix_tags)}:duration=first:dropout_transition=0:normalize=0[mix]")
+            m_cmd.extend(["-filter_complex", ";".join(fc_parts), "-map", "[mix]", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(mixed_wav)])
+            sp.run(m_cmd, check=True)
+        else:
+            sp.run(["ffmpeg", "-y", "-v", "error", "-i", str(joined_mkv), "-vn", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(mixed_wav)], check=True)
+
+        # TP=-1.6 keeps post-AAC true peak safely <= -1.0 dBTP on TikTok/Douyin checks!
+        p1 = sp.run(
+            ["ffmpeg", "-hide_banner", "-i", str(mixed_wav), "-af", "loudnorm=I=-14:TP=-1.6:LRA=11:print_format=json", "-f", "null", "-"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        jm = re.search(r"\{\s*\"input_i\".*?\}", p1.stderr, re.S)
+        stats = json.loads(jm.group(0))
+        norm_wav = tmp / "norm.wav"
+        ln_filter = (
+            f"loudnorm=I=-14:TP=-1.6:LRA=11:linear=true:"
+            f"measured_I={stats['input_i']}:measured_TP={stats['input_tp']}:"
+            f"measured_LRA={stats['input_lra']}:measured_thresh={stats['input_thresh']}:"
+            f"offset={stats['target_offset']}"
+        )
+        sp.run(["ffmpeg", "-y", "-v", "error", "-i", str(mixed_wav), "-af", ln_filter, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(norm_wav)], check=True)
+
+        print(f"=== 4. Burning overlays ({len(cues)} vertical cues) & final encode ===", flush=True)
+        srt_blocks = [f"{i}\n{fmt_srt(s)} --> {fmt_srt(e)}\n" + "\n".join(lines) + "\n" for i, (s, e, lines) in enumerate(cues, 1)]
+        out_srt.write_text("\n".join(srt_blocks), encoding="utf-8")
+
+        cmd = ["ffmpeg", "-y", "-v", "error", "-i", str(joined_mkv), "-i", str(norm_wav)]
+        filters: list[str] = []
+        last_v = "[0:v]"
+        next_in = 2
+
+        if hook_card:
+            hook_png = tmp / "hook.png"
+            render_hook_card(hook_card, hook_png, args.font)
+            hdur = float(hook_card.get("duration", 1.82))
+            hfade = float(hook_card.get("fade_start", max(0.0, hdur - 0.38)))
+            cmd.extend(["-loop", "1", "-t", f"{hdur:.3f}", "-i", str(hook_png)])
+            filters.append(f"[{next_in}:v]format=rgba,fade=t=out:st={hfade:.3f}:d={max(0.05, hdur - hfade):.3f}:alpha=1[hfade]")
+            filters.append(f"{last_v}[hfade]overlay=0:0:shortest=0:enable='between(t,0.000,{hdur:.3f})'[vhook]")
+            last_v = "[vhook]"
+            next_in += 1
+
+        for i, (s, e, lines) in enumerate(cues):
+            png = tmp / f"sub_{i:03d}.png"
+            render_sub_png(lines, png, args.font)
+            cmd.extend(["-i", str(png)])
+            out_v = f"[v{i}]"
+            filters.append(f"{last_v}[{next_in}:v]overlay=0:0:enable='between(t,{s:.3f},{e:.3f})'{out_v}")
+            last_v = out_v
+            next_in += 1
+
+        tmp_mp4 = args.out.with_suffix(".tmp.mp4")
+        if filters:
+            cmd.extend(["-filter_complex", ";".join(filters), "-map", last_v, "-map", "1:a"])
+        else:
+            cmd.extend(["-map", "0:v", "-map", "1:a"])
+
+        cmd.extend([
+            "-r", str(fps), "-fps_mode", "cfr",
+            "-c:v", "libx264", "-profile:v", "high", "-level", "4.1",
+            "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+            "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+            "-movflags", "+faststart",
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+            str(tmp_mp4),
+        ])
+        sp.run(cmd, check=True)
+        tmp_mp4.replace(args.out)
+        print(f"DONE: {args.out} ({args.out.stat().st_size} bytes)", flush=True)
+        print(f"DONE: {out_srt} ({out_srt.stat().st_size} bytes)", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

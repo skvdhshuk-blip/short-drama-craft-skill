@@ -1,0 +1,78 @@
+# short-drama-craft
+
+AI 真人短剧制作与抖音/竖屏精华剪辑实战技能包（Agent Skill）。
+
+本仓库把从零制作真人古装历史短剧（经历 **10 分钟后期配音翻车复盘 → 3 分钟音画同出重制 v1–v4 → 抖音 9:16 竖屏精华版 v1–v8 逐轮精修**）过程中踩过的真实深坑、可量化质量门禁与 FFmpeg 工程模板，沉淀为一份可直接给 AI Agent（Claude Code / Codex / Antigravity / OpenClaw 等）加载执行的标准 Skill。
+
+## 它解决什么问题
+
+很多 AI 短剧工作流在纸面上很完整，但一进真片制作就会反复翻车：
+
+- 静音视频 + 后期 TTS / 对口型导致**张口没声、音色漂移、BGM 底噪**；
+- 特写里武器/核心道具**忽大忽小**（例如 1.6 米战弓在近景缩成 70 厘米玩具弓）；
+- 镜头剪成竖屏精华时**砍掉铺垫导致台词悬空、时空瞬移、高潮人物消失**；
+- 同机位跳切、解剖左右肩伤口穿帮、前景细绳在 9:16 放大穿帮；
+- `loudnorm` 按 `TP=-1.0` 压完经 AAC 编码回弹到 `-0.8 dBTP` 导致平台合规失败；
+- 中文竖屏字幕被正则硬拆断词、撞抖音右侧按钮或底部文案区。
+
+`short-drama-craft` 针对以上每一类问题提供**可执行门禁、提示词硬规则与即用检查脚本**，可独立使用，也可与 `short-drama` / `ffmpeg-skill` 组合使用。
+
+## 安装方式
+
+### 方式一：通过 `skills` CLI 安装
+
+```bash
+npx skills add skvdhshuk-blip/short-drama-craft-skill
+```
+
+### 方式二：手动复制到本地 Skill 目录
+
+```bash
+git clone https://github.com/skvdhshuk-blip/short-drama-craft-skill.git
+# 按所用客户端复制到对应目录之一：
+cp -R short-drama-craft-skill/skills/short-drama-craft ~/.gemini/config/skills/
+# 或 Claude Code / 项目级目录：
+cp -R short-drama-craft-skill/skills/short-drama-craft ~/.claude/skills/
+# 或 .agents/skills/
+```
+
+## 目录结构
+
+```text
+short-drama-craft-skill/
+├── README.md
+├── LICENSE
+└── skills/
+    └── short-drama-craft/
+        ├── SKILL.md                                 # 主运行手册与强制质量门禁
+        ├── references/
+        │   ├── postmortem-and-methodology.md        # 音画同出 vs 后期配音复盘、0%旁白、小群像、定妆先行与配额台账
+        │   ├── continuity-and-prop-gates.md         # 道具比例锁、双镜合生拆拼、左右解剖伤口锚定、前景穿帮与原声勘误
+        │   ├── narrative-editing-gates.md           # 因果台词依赖审计、时空三拍过渡、核心情绪保留与消除同机位跳切
+        │   └── vertical-mastering-and-qc.md         # 16:9→9:16 动态构图预检、抖音安全区与GY/T 288字幕、FFmpeg 9.x双遍母带与验收
+        └── scripts/
+            ├── prop_audit_sheet.py                  # 生成全片道具/构图横向对比图（支持 9:16 裁切框与 0.3–0.7 标尺预览）
+            ├── speech_envelope.py                   # 输出 0.25s 音频 RMS 包络、对白起止区间与合生视频单帧切点
+            └── vertical_cut_template.py             # 16:9→1080×1920 竖屏动态跟拍、安全区字幕、三幕混音与 -14 LUFS 母带模板
+```
+
+## 内置脚本快速预览
+
+依赖：Python 3.10+、`ffmpeg` / `ffprobe`、`Pillow`。
+
+```bash
+# 1. 检测对白起止时间与多镜合生视频的精确切点
+python3 skills/short-drama-craft/scripts/speech_envelope.py clip.mp4 --scene-cuts
+
+# 2. 导出全片同道具/同角色横向对比图，并叠加 9:16 绿色裁切框与标尺预检
+python3 skills/short-drama-craft/scripts/prop_audit_sheet.py \
+  --spec audit_spec.json --out prop_audit.jpg --crop-9x16
+
+# 3. 基于 JSON 剪辑配置一键生成 1080×1920 抖音安全区竖屏成片 + .srt
+python3 skills/short-drama-craft/scripts/vertical_cut_template.py \
+  --config vertical_plan.json --out vertical_master.mp4
+```
+
+## 许可协议
+
+[MIT License](./LICENSE)
