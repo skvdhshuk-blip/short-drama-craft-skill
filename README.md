@@ -4,6 +4,8 @@ AI 真人短剧制作与抖音/竖屏精华剪辑实战技能包（Agent Skill�
 
 本仓库把从零制作真人古装历史短剧（经历 **10 分钟后期配音翻车复盘 → 3 分钟音画同出重制 v1–v4 → 抖音 9:16 竖屏精华版 v1–v8 逐轮精修**）过程中踩过的真实深坑、可量化质量门禁与 FFmpeg 工程模板，沉淀为一份可直接给 AI Agent（Claude Code / Codex / Antigravity / OpenClaw 等）加载执行的标准 Skill。
 
+![《兴教门之变》抖音 9:16 竖屏精华版成片实拍抽帧](./assets/hero-vertical-showcase.jpg)
+
 ## 它解决什么问题
 
 很多 AI 短剧工作流在纸面上很完整，但一进真片制作就会反复翻车：
@@ -16,6 +18,32 @@ AI 真人短剧制作与抖音/竖屏精华剪辑实战技能包（Agent Skill�
 - 中文竖屏字幕被正则硬拆断词、撞抖音右侧按钮或底部文案区。
 
 `short-drama-craft` 针对以上每一类问题提供**可执行门禁、提示词硬规则与即用检查脚本**，可独立使用，也可与 `short-drama` / `ffmpeg-skill` 组合使用。
+
+## 实战效果与门禁前后对比
+
+以下全部截图直接抽自实战成片、历史备份素材与内置脚本真实输出（无任何后期美化）：
+
+### 1. 门禁拦截前后对比（玩具弓比例漂移 / 跨镜掉甲 / 9:16 前景断弦穿帮）
+
+![门禁修复前后对比](./assets/before-after-cases.jpg)
+
+### 2. 全片核心道具横向一致性通检（`prop_audit_sheet.py` 实出）
+
+把全片 8 处持弓/拉弓/崩弦镜头按时间顺序并排核验，确保武器尺寸、铜箍与银狮肩甲从头到尾不忽大忽小：
+
+![全片弓比例一致性横向审计](./assets/full-film-prop-audit.jpg)
+
+### 3. 16:9 → 9:16 绿框标尺预检与双人有动机横摇（`prop_audit_sheet.py --crop-9x16` 实出）
+
+渲染前在横屏原帧叠加 `9:16` 绿色裁切框与 `3–7` 横向百分比标尺，避免双人削半边脸或发冠截断：
+
+![16:9 转 9:16 动态裁切与标尺预检](./assets/crop-9x16-pan-precheck.jpg)
+
+### 4. 激战 → 室内重伤“三拍时空过渡”与因果补链实拍
+
+拒绝从城门激战硬切室内要水；通过「行动离场 → 烟盾暗场 → 空廊定场 → 近景求水 → 枯囊无水 → 最后期盼」逐拍落定情绪：
+
+![三拍时空过渡与因果补链实拍](./assets/narrative-transition-funnel.jpg)
 
 ## 安装方式
 
@@ -42,6 +70,12 @@ cp -R short-drama-craft-skill/skills/short-drama-craft ~/.claude/skills/
 short-drama-craft-skill/
 ├── README.md
 ├── LICENSE
+├── assets/                                          # README 实拍效果、前后对比与脚本输出展示图（无 EXIF）
+│   ├── hero-vertical-showcase.jpg
+│   ├── before-after-cases.jpg
+│   ├── full-film-prop-audit.jpg
+│   ├── crop-9x16-pan-precheck.jpg
+│   └── narrative-transition-funnel.jpg
 └── skills/
     └── short-drama-craft/
         ├── SKILL.md                                 # 主运行手册与强制质量门禁
