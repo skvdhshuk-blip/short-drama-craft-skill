@@ -24,7 +24,7 @@ import subprocess as sp
 import sys
 from io import BytesIO
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 
 def load_font(size: int, custom_font: str | None = None) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -44,8 +44,14 @@ def load_font(size: int, custom_font: str | None = None) -> ImageFont.FreeTypeFo
     return ImageFont.load_default()
 
 
-def probe_size(video: Path) -> tuple[int, int]:
-    out = sp.check_output(
+_MEDIA_CACHE: dict[Path, tuple[int, int, float]] = {}
+
+
+def probe_media(video: Path) -> tuple[int, int, float]:
+    key = video.resolve()
+    if key in _MEDIA_CACHE:
+        return _MEDIA_CACHE[key]
+    wh_out = sp.check_output(
         [
             "ffprobe", "-v", "error",
             "-select_streams", "v:0",
@@ -55,24 +61,42 @@ def probe_size(video: Path) -> tuple[int, int]:
         ],
         text=True,
     ).strip()
-    w, h = out.split("x")
-    return int(w), int(h)
-
-
-def extract_frame(video: Path, sec: float, tw: int, th: int) -> Image.Image:
-    r = sp.run(
+    w_s, h_s = wh_out.splitlines()[0].split("x")
+    dur_out = sp.check_output(
         [
-            "ffmpeg", "-v", "error",
-            "-ss", f"{sec:.3f}",
-            "-i", str(video),
-            "-frames:v", "1",
-            "-vf", f"scale={tw}:{th}",
-            "-f", "image2pipe", "-vcodec", "png", "pipe:1",
+            "ffprobe", "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "default=nw=1:nk=1",
+            str(video),
         ],
-        capture_output=True,
-        check=True,
-    )
-    return Image.open(BytesIO(r.stdout)).convert("RGB")
+        text=True,
+    ).strip()
+    info = (int(w_s), int(h_s), float(dur_out) if dur_out and dur_out != "N/A" else 0.0)
+    _MEDIA_CACHE[key] = info
+    return info
+
+
+def extract_frame(video: Path, sec: float, dur: float) -> Image.Image:
+    clamped = max(0.0, min(sec, max(0.0, dur - 0.05))) if dur > 0 else max(0.0, sec)
+    if dur > 0 and sec > dur:
+        print(f"WARN: {video.name} requested {sec:.3f}s > duration {dur:.3f}s; clamped to {clamped:.3f}s", file=sys.stderr)
+
+    attempts: list[float | None] = [clamped]
+    if dur > 0:
+        fallback = max(0.0, dur - 0.20)
+        if abs(fallback - clamped) > 0.01:
+            attempts.append(fallback)
+    attempts.append(None)
+
+    for ss in attempts:
+        cmd = ["ffmpeg", "-v", "error"]
+        if ss is not None:
+            cmd.extend(["-ss", f"{ss:.3f}"])
+        cmd.extend(["-i", str(video), "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "pipe:1"])
+        r = sp.run(cmd, capture_output=True)
+        if r.returncode == 0 and r.stdout:
+            return Image.open(BytesIO(r.stdout)).convert("RGB")
+    raise RuntimeError(f"Failed to decode any frame from {video} (requested {sec:.3f}s, duration {dur:.3f}s)")
 
 
 def main() -> int:
@@ -114,7 +138,7 @@ def main() -> int:
         print("ERROR: empty item list", file=sys.stderr)
         return 1
 
-    src_w, src_h = probe_size(items[0]["video"])
+    src_w, src_h, _ = probe_media(items[0]["video"])
     is_vertical = src_h > src_w
     if args.tile_width > 0:
         tw = args.tile_width
@@ -130,24 +154,36 @@ def main() -> int:
     font = load_font(14 if is_vertical else 15, args.font)
 
     for idx, it in enumerate(items):
-        fr = extract_frame(it["video"], it["time"], tw, th)
-        if args.crop_9x16 and not is_vertical:
+        _, _, item_dur = probe_media(it["video"])
+        fr = extract_frame(it["video"], it["time"], item_dur)
+        fw, fh = fr.size
+        if args.crop_9x16 and fw > fh:
             fd = ImageDraw.Draw(fr)
             zoom = max(1.0, it["zoom"])
-            cw = (th * 9.0 / 16.0) / zoom
-            ch = th / zoom
-            cy = (th - ch) * 0.32
-            x0 = max(0.0, min(tw - cw, it["cx"] * tw - cw / 2.0))
-            fd.rectangle([x0, cy, x0 + cw, cy + ch - 1], outline=(0, 255, 120), width=2)
+            if fw * 16 >= fh * 9:
+                base_ch = float(fh)
+                base_cw = fh * 9.0 / 16.0
+            else:
+                base_cw = float(fw)
+                base_ch = fw * 16.0 / 9.0
+            cw = base_cw / zoom
+            ch = base_ch / zoom
+            cy = (fh - ch) * 0.32
+            x0 = max(0.0, min(fw - cw, it["cx"] * fw - cw / 2.0))
+            line_w = max(2, fw // 320)
+            fd.rectangle([x0, cy, x0 + cw - 1, cy + ch - 1], outline=(0, 255, 120), width=line_w)
+            ruler_font = load_font(max(11, fw // 28), args.font)
+            tick_h = max(12, fh // 28)
             for frac in (0.3, 0.4, 0.5, 0.6, 0.7):
-                gx = int(frac * tw)
-                fd.line([(gx, 0), (gx, 12)], fill=(255, 220, 80), width=1)
-                fd.text((gx - 5, 13), f"{int(frac * 10)}", fill=(255, 220, 80))
+                gx = int(frac * fw)
+                fd.line([(gx, 0), (gx, tick_h)], fill=(255, 220, 80), width=max(1, line_w // 2))
+                fd.text((gx - max(5, fw // 120), tick_h + 2), f"{int(frac * 10)}", fill=(255, 220, 80), font=ruler_font)
 
+        tile = ImageOps.pad(fr, (tw, th), method=Image.Resampling.LANCZOS, color=(10, 12, 16))
         row, col = divmod(idx, cols)
         px = pad + col * (tw + pad)
         py = pad + row * (th + lh + pad)
-        canvas.paste(fr, (px, py + lh))
+        canvas.paste(tile, (px, py + lh))
         draw.text((px + 2, py + 3), it["label"], fill=(120, 240, 150), font=font)
 
     args.out.parent.mkdir(parents=True, exist_ok=True)

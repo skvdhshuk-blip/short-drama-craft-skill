@@ -48,8 +48,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
+import shutil
 import subprocess as sp
+import sys
 import tempfile
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
@@ -87,8 +90,8 @@ def load_font(size: int, style: str = "bold", custom_font: str | None = None) ->
     raise RuntimeError("No usable TrueType font found; pass --font /path/to/font.ttf")
 
 
-def probe_size(path: Path) -> tuple[int, int]:
-    out = sp.check_output(
+def probe_media_info(path: Path) -> tuple[int, int, float, bool]:
+    wh_out = sp.check_output(
         [
             "ffprobe", "-v", "error",
             "-select_streams", "v:0",
@@ -98,8 +101,44 @@ def probe_size(path: Path) -> tuple[int, int]:
         ],
         text=True,
     ).strip()
-    w, h = out.split("x")
-    return int(w), int(h)
+    w_s, h_s = wh_out.splitlines()[0].split("x")
+    dur_out = sp.check_output(
+        [
+            "ffprobe", "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "default=nw=1:nk=1",
+            str(path),
+        ],
+        text=True,
+    ).strip()
+    a_out = sp.check_output(
+        [
+            "ffprobe", "-v", "error",
+            "-select_streams", "a",
+            "-show_entries", "stream=index",
+            "-of", "csv=p=0",
+            str(path),
+        ],
+        text=True,
+    ).strip()
+    return int(w_s), int(h_s), (float(dur_out) if dur_out and dur_out != "N/A" else 0.0), bool(a_out)
+
+
+def probe_audio_duration(path: Path) -> float:
+    out = sp.check_output(
+        [
+            "ffprobe", "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "default=nw=1:nk=1",
+            str(path),
+        ],
+        text=True,
+    ).strip()
+    return float(out) if out and out != "N/A" else 0.0
+
+
+def count_cjk_chars(text: str) -> int:
+    return sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
 
 
 def render_hook_card(card: dict, out_path: Path, custom_font: str | None = None) -> None:
@@ -184,9 +223,87 @@ def main() -> int:
     cfg = json.loads(args.config.read_text(encoding="utf-8"))
     base_dir = args.base_dir.resolve() if args.base_dir else args.config.resolve().parent
     fps = int(cfg.get("fps", 24))
-    clips = cfg["clips"]
+    clips = cfg.get("clips", [])
+    if not clips:
+        raise ValueError("Config 'clips' list is empty; add at least one clip.")
     music_cfg = cfg.get("music", {})
     hook_card = cfg.get("hook_card")
+
+    # Pre-flight validation across all clips and active music tracks before encoding
+    resolved_clips: list[dict] = []
+    pre_spans: dict[str, list[float]] = {}
+    pre_cues: list[tuple[float, float, list[str]]] = []
+    pre_cursor = 0.0
+    for idx, cl in enumerate(clips):
+        cid = cl.get("id", f"S{idx + 1:02d}")
+        src = resolve_path(cl["file"], base_dir)
+        if not src.is_file():
+            raise ValueError(f"Clip {cid} source file not found: {src}")
+        src_w, src_h, src_dur, has_audio = probe_media_info(src)
+        t0, t1 = float(cl["in"]), float(cl["out"])
+        if t0 < 0 or t0 >= t1:
+            raise ValueError(f"Clip {cid} has invalid range: in={t0}, out={t1}")
+        if src_dur > 0:
+            if t1 > src_dur + 0.08:
+                raise ValueError(f"Clip {cid} out={t1:.3f}s exceeds {src.name} duration ({src_dur:.3f}s)")
+            if t1 > src_dur:
+                clamped_t1 = round(max(t0 + 0.04, src_dur - 0.02), 3)
+                print(f"WARN: Clip {cid} out={t1:.3f}s slightly exceeds {src_dur:.3f}s; clamped to {clamped_t1:.3f}s", file=sys.stderr)
+                t1 = clamped_t1
+        dur = round(t1 - t0, 3)
+        act_key = str(cl.get("act", "1"))
+        if act_key not in pre_spans:
+            pre_spans[act_key] = [pre_cursor, pre_cursor + dur]
+        else:
+            pre_spans[act_key][1] = pre_cursor + dur
+
+        valid_cues: list[dict] = []
+        for cue in cl.get("cues", []):
+            lines = [ln for ln in cue.get("lines", []) if str(ln).strip()]
+            if not lines:
+                print(f"WARN: Clip {cid} skipped empty subtitle cue.", file=sys.stderr)
+                continue
+            for ln in lines:
+                if count_cjk_chars(ln) > 12:
+                    print(f"WARN: Clip {cid} subtitle line exceeds 12 CJK chars: {ln}", file=sys.stderr)
+            cs = round(pre_cursor + float(cue["rel_start"]), 3)
+            ce = round(min(pre_cursor + dur, pre_cursor + float(cue["rel_end"])), 3)
+            pre_cues.append((cs, ce, lines))
+            valid_cues.append({"rel_start": float(cue["rel_start"]), "rel_end": float(cue["rel_end"]), "lines": lines})
+
+        resolved_clips.append({
+            "raw": cl,
+            "id": cid,
+            "src": src,
+            "src_w": src_w,
+            "src_h": src_h,
+            "has_audio": has_audio,
+            "t0": t0,
+            "t1": t1,
+            "dur": dur,
+            "act_key": act_key,
+            "cues": valid_cues,
+        })
+        pre_cursor = round(pre_cursor + dur, 3)
+
+    if hook_card and pre_cues:
+        hdur = float(hook_card.get("duration", 1.82))
+        if hdur > pre_cues[0][0]:
+            print(f"WARN: hook_card duration ({hdur:.2f}s) overlaps first cue ({pre_cues[0][0]:.2f}s)", file=sys.stderr)
+
+    for act_k, m_spec in sorted(music_cfg.items()):
+        if act_k not in pre_spans:
+            continue
+        m_file = resolve_path(m_spec["file"], base_dir)
+        if not m_file.is_file():
+            raise ValueError(f"Music track for act {act_k} not found: {m_file}")
+        m_dur = probe_audio_duration(m_file)
+        m_start = float(m_spec.get("start", 0.0))
+        act_span = pre_spans[act_k][1] - pre_spans[act_k][0]
+        if m_dur > 0 and m_start + act_span > m_dur + 0.05:
+            raise ValueError(
+                f"Music track {m_file.name} for act {act_k} too short: start={m_start:.2f}s + span={act_span:.2f}s > duration={m_dur:.2f}s"
+            )
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     out_srt = args.out.with_suffix(".srt")
@@ -199,20 +316,27 @@ def main() -> int:
         cursor = 0.0
 
         print(f"=== 1. Per-shot 9:16 reframing ({W}x{H} @ {fps}fps CFR) ===", flush=True)
-        for idx, cl in enumerate(clips):
-            cid = cl.get("id", f"S{idx + 1:02d}")
-            src = resolve_path(cl["file"], base_dir)
-            src_w, src_h = probe_size(src)
-            t0, t1 = float(cl["in"]), float(cl["out"])
-            dur = round(t1 - t0, 3)
+        for idx, rc in enumerate(resolved_clips):
+            cl = rc["raw"]
+            cid = rc["id"]
+            src = rc["src"]
+            src_w, src_h, has_audio = rc["src_w"], rc["src_h"], rc["has_audio"]
+            t0, dur = rc["t0"], rc["dur"]
             cx0, cx1 = float(cl.get("cx0", 0.5)), float(cl.get("cx1", cl.get("cx0", 0.5)))
             zoom = max(1.0, float(cl.get("zoom", 1.0)))
 
-            # Preserve exact 9:16 source aspect window
-            base_cw = src_h * 9.0 / 16.0
-            cw = int(round((base_cw / zoom) / 2) * 2)
-            ch = int(round((src_h / zoom) / 2) * 2)
-            cy = int(round((src_h - ch) * 0.32))
+            # True inscribed 9:16 crop window (supports 16:9, 4:3, 1:1, 9:16, and narrower-than-9:16 sources)
+            if src_w * 16 >= src_h * 9:
+                base_ch = float(src_h)
+                base_cw = src_h * 9.0 / 16.0
+            else:
+                base_cw = float(src_w)
+                base_ch = src_w * 16.0 / 9.0
+            max_even_w = max(2, (src_w // 2) * 2)
+            max_even_h = max(2, (src_h // 2) * 2)
+            cw = max(2, min(max_even_w, int(math.floor((base_cw / zoom) / 2.0) * 2)))
+            ch = max(2, min(max_even_h, int(math.floor((base_ch / zoom) / 2.0) * 2)))
+            cy = max(0, min(src_h - ch, int(round((src_h - ch) * float(cl.get("cy", 0.32))))))
             max_x = max(0.0, src_w - cw)
             x0 = max(0.0, min(max_x, cx0 * src_w - cw / 2.0))
             x1 = max(0.0, min(max_x, cx1 * src_w - cw / 2.0))
@@ -235,37 +359,48 @@ def main() -> int:
                 f"fps={fps},format=yuv420p"
                 f"{fade_tail}"
             )
-            af = (
-                f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
-                f"afade=t=in:st=0:d=0.02,afade=t=out:st={max(0.0, dur - afade_out):.3f}:d={afade_out:.3f}"
-            )
             seg_out = tmp / f"{idx:03d}_{cid}.mp4"
-            sp.run(
-                [
+            if has_audio:
+                af = (
+                    f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                    f"afade=t=in:st=0:d=0.02,afade=t=out:st={max(0.0, dur - afade_out):.3f}:d={afade_out:.3f}"
+                )
+                seg_cmd = [
                     "ffmpeg", "-y", "-v", "error",
                     "-ss", f"{t0:.3f}", "-i", str(src), "-t", f"{dur:.3f}",
                     "-vf", vf, "-af", af,
-                    "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-pix_fmt", "yuv420p",
-                    "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
-                    "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
-                    str(seg_out),
-                ],
-                check=True,
-            )
+                ]
+            else:
+                print(f"  WARN: Clip {cid} has no audio stream; padding silent stereo track.", file=sys.stderr)
+                seg_cmd = [
+                    "ffmpeg", "-y", "-v", "error",
+                    "-ss", f"{t0:.3f}", "-i", str(src),
+                    "-f", "lavfi", "-t", f"{dur:.3f}", "-i", "anullsrc=r=48000:cl=stereo",
+                    "-t", f"{dur:.3f}",
+                    "-map", "0:v:0", "-map", "1:a:0",
+                    "-vf", vf,
+                ]
+            seg_cmd.extend([
+                "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-pix_fmt", "yuv420p",
+                "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+                "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
+                str(seg_out),
+            ])
+            sp.run(seg_cmd, check=True)
             seg_files.append(seg_out)
 
-            act_key = str(cl.get("act", "1"))
+            act_key = rc["act_key"]
             if act_key not in act_spans:
                 act_spans[act_key] = [cursor, cursor + dur]
             else:
                 act_spans[act_key][1] = cursor + dur
 
-            for cue in cl.get("cues", []):
+            for cue in rc["cues"]:
                 cs = round(cursor + float(cue["rel_start"]), 3)
                 ce = round(min(cursor + dur, cursor + float(cue["rel_end"])), 3)
                 cues.append((cs, ce, list(cue["lines"])))
 
-            print(f"  {cid:8s} {dur:5.2f}s @ {cursor:6.2f}s (x={x0:.0f}->{x1:.0f}, z={zoom:.2f})", flush=True)
+            print(f"  {cid:8s} {dur:5.2f}s @ {cursor:6.2f}s (crop={cw}x{ch}, x={x0:.0f}->{x1:.0f}, z={zoom:.2f})", flush=True)
             cursor = round(cursor + dur, 3)
 
         print(f"=== 2. Concatenating {len(seg_files)} clips (total {cursor:.2f}s) ===", flush=True)
@@ -313,13 +448,21 @@ def main() -> int:
         jm = re.search(r"\{\s*\"input_i\".*?\}", p1.stderr, re.S)
         stats = json.loads(jm.group(0))
         norm_wav = tmp / "norm.wav"
-        ln_filter = (
-            f"loudnorm=I=-14:TP=-1.6:LRA=11:linear=true:"
-            f"measured_I={stats['input_i']}:measured_TP={stats['input_tp']}:"
-            f"measured_LRA={stats['input_lra']}:measured_thresh={stats['input_thresh']}:"
-            f"offset={stats['target_offset']}"
-        )
-        sp.run(["ffmpeg", "-y", "-v", "error", "-i", str(mixed_wav), "-af", ln_filter, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(norm_wav)], check=True)
+        try:
+            input_i = float(stats["input_i"])
+        except (KeyError, ValueError):
+            input_i = float("-inf")
+        if not math.isfinite(input_i) or input_i <= -70.0:
+            print("WARN: mixed audio is silent (<= -70 LUFS); skipping loudnorm.", file=sys.stderr)
+            shutil.copy2(mixed_wav, norm_wav)
+        else:
+            ln_filter = (
+                f"loudnorm=I=-14:TP=-1.6:LRA=11:linear=true:"
+                f"measured_I={stats['input_i']}:measured_TP={stats['input_tp']}:"
+                f"measured_LRA={stats['input_lra']}:measured_thresh={stats['input_thresh']}:"
+                f"offset={stats['target_offset']}"
+            )
+            sp.run(["ffmpeg", "-y", "-v", "error", "-i", str(mixed_wav), "-af", ln_filter, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(norm_wav)], check=True)
 
         print(f"=== 4. Burning overlays ({len(cues)} vertical cues) & final encode ===", flush=True)
         srt_blocks = [f"{i}\n{fmt_srt(s)} --> {fmt_srt(e)}\n" + "\n".join(lines) + "\n" for i, (s, e, lines) in enumerate(cues, 1)]
@@ -351,14 +494,17 @@ def main() -> int:
             next_in += 1
 
         tmp_mp4 = args.out.with_suffix(".tmp.mp4")
+        bt709_tag = "format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709"
         if filters:
-            cmd.extend(["-filter_complex", ";".join(filters), "-map", last_v, "-map", "1:a"])
+            filters.append(f"{last_v}{bt709_tag}[vout]")
+            cmd.extend(["-filter_complex", ";".join(filters), "-map", "[vout]", "-map", "1:a"])
         else:
-            cmd.extend(["-map", "0:v", "-map", "1:a"])
+            cmd.extend(["-vf", bt709_tag, "-map", "0:v", "-map", "1:a"])
 
         cmd.extend([
             "-r", str(fps), "-fps_mode", "cfr",
             "-c:v", "libx264", "-profile:v", "high", "-level", "4.1",
+            "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709",
             "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
             "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
             "-movflags", "+faststart",

@@ -24,6 +24,20 @@ def probe_duration(path: Path) -> float:
     return float(out)
 
 
+def has_audio_stream(path: Path) -> bool:
+    out = sp.check_output(
+        [
+            "ffprobe", "-v", "error",
+            "-select_streams", "a",
+            "-show_entries", "stream=index",
+            "-of", "csv=p=0",
+            str(path),
+        ],
+        text=True,
+    ).strip()
+    return bool(out)
+
+
 def rms_bins(path: Path, t0: float, t1: float | None, bin_sec: float) -> list[tuple[float, float, float]]:
     sr = 16000
     cmd = ["ffmpeg", "-v", "error"]
@@ -99,7 +113,18 @@ def main() -> int:
             c = cuts[0]
             print(f"SUGGESTED_SAFE_SPLIT: shot1=[0.00, {max(0.0, c - 0.04):.2f}]  shot2=[{c + 0.04:.2f}, {max(0.0, dur - 0.03):.2f}]")
 
-    bins = rms_bins(args.video, args.start, args.end, args.bin)
+    start = max(0.0, min(args.start, dur))
+    end = min(args.end, dur) if args.end is not None else None
+    if not has_audio_stream(args.video):
+        print("AUDIO_STREAM: none")
+        print("SPEECH_SPAN: none")
+        return 0
+    if start >= dur:
+        print(f"WARN: start ({args.start:.3f}s) >= duration ({dur:.3f}s); no audio window to inspect.")
+        print("SPEECH_SPAN: none")
+        return 0
+
+    bins = rms_bins(args.video, start, end, args.bin)
     span = detect_speech_span(bins)
     print(f"SPEECH_SPAN: {span if span else 'none'}")
     print("RMS_DB:", " ".join(f"{s:.2f}:{db:.0f}" for s, _, db in bins))

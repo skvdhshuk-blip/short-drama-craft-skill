@@ -60,13 +60,20 @@
 - **踩坑实测**：如果在 PCM 阶段用 `loudnorm=I=-14:TP=-1.0` 做双遍归一化，后续转成有损 `AAC 192k` 时，编码器会产生 `0.2–0.4 dB` 的帧间真峰值回弹，导致成片实测 `-0.8 dBTP` 并被合规检查判 `FAIL`！
 - **标准解法**：双遍 `loudnorm` 目标真峰值统一设为 **`TP=-1.6`**（`loudnorm=I=-14:TP=-1.6:LRA=11`），实测编码为 AAC 后稳定落在 **`-14.2 ~ -14.4 LUFS`** 与 **`-1.1 ~ -1.5 dBTP`**，100% 稳定通过平台门禁。
 
-### 3.4 推荐成片封装参数
+### 3.4 推荐成片封装参数（含完整 BT.709 VUI 标签与静音兜底）
 ```text
+# 最终滤镜链末尾显式写入完整 BT.709 色域/传输/矩阵元数据（避免部分播放器与 check.py 报 untagged）
+format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709
+
 -r 24 -fps_mode cfr
--c:v libx264 -profile:v high -level 4.1 -preset medium -crf 18 -pix_fmt yuv420p
+-c:v libx264 -profile:v high -level 4.1
+-x264-params colorprim=bt709:transfer=bt709:colormatrix=bt709
+-preset medium -crf 18 -pix_fmt yuv420p
 -color_primaries bt709 -color_trc bt709 -colorspace bt709 -movflags +faststart
 -c:a aac -b:a 192k -ar 48000 -ac 2
 ```
+- **无音轨 B-roll 兜底**：若混剪中包含不含音轨的静音空镜，切片阶段必须用 `lavfi anullsrc=r=48000:cl=stereo` 补齐静音轨后再 `concat`，避免音画失步或 `amix` 崩溃。
+- **全静音母带兜底**：若整条混音实测响度 `<= -70 LUFS`（`loudnorm` 首遍输出 `-inf`），自动跳过第二遍 `loudnorm` 并直接透传 PCM 音频，避免 FFmpeg 报参数错误退出。
 
 ---
 

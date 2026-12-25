@@ -51,6 +51,7 @@ short-drama-craft-skill/
         │   ├── narrative-editing-gates.md           # 因果台词依赖审计、时空三拍过渡、核心情绪保留与消除同机位跳切
         │   └── vertical-mastering-and-qc.md         # 16:9→9:16 动态构图预检、抖音安全区与GY/T 288字幕、FFmpeg 9.x双遍母带与验收
         └── scripts/
+            ├── audit_drama_plan.py                  # 自动检查提示词连戏风险与竖屏剪辑 JSON（超长/配乐/字幕/跳切/悬空台词）
             ├── prop_audit_sheet.py                  # 生成全片道具/构图横向对比图（支持 9:16 裁切框与 0.3–0.7 标尺预览）
             ├── speech_envelope.py                   # 输出 0.25s 音频 RMS 包络、对白起止区间与合生视频单帧切点
             └── vertical_cut_template.py             # 16:9→1080×1920 竖屏动态跟拍、安全区字幕、三幕混音与 -14 LUFS 母带模板
@@ -61,14 +62,18 @@ short-drama-craft-skill/
 依赖：Python 3.10+、`ffmpeg` / `ffprobe`、`Pillow`。
 
 ```bash
-# 1. 检测对白起止时间与多镜合生视频的精确切点
+# 1. 检测对白起止时间与多镜合生视频的精确切点（兼容无音轨静音镜头）
 python3 skills/short-drama-craft/scripts/speech_envelope.py clip.mp4 --scene-cuts
 
-# 2. 导出全片同道具/同角色横向对比图，并叠加 9:16 绿色裁切框与标尺预检
+# 2. 批量体检提示词与竖屏剪辑计划（拦截玩具武器、左右伤位歧义、漏闭口锁、跳切与悬空句）
+python3 skills/short-drama-craft/scripts/audit_drama_plan.py \
+  --prompts prompts.md --plan vertical_plan.json --base-dir ./EP001
+
+# 3. 导出全片同道具/同角色横向对比图，并叠加 9:16 绿色裁切框与标尺预检
 python3 skills/short-drama-craft/scripts/prop_audit_sheet.py \
   --spec audit_spec.json --out prop_audit.jpg --crop-9x16
 
-# 3. 基于 JSON 剪辑配置一键生成 1080×1920 抖音安全区竖屏成片 + .srt
+# 4. 基于 JSON 剪辑配置一键生成 1080×1920 抖音安全区竖屏成片 + .srt
 python3 skills/short-drama-craft/scripts/vertical_cut_template.py \
   --config vertical_plan.json --out vertical_master.mp4
 ```

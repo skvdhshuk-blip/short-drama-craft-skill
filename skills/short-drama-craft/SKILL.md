@@ -1,12 +1,11 @@
 ---
 name: short-drama-craft
 description: >-
-  Battle-tested production methodology, continuity gates, and 16:9-to-9:16 Douyin/TikTok
-  vertical mastering runbook for AI live-action short dramas. Use when planning, generating,
-  reviewing, fixing, or cutting AI short dramas (native joint audio-video pipelines, prop scale
-  consistency, wound/costume continuity, dialogue/audio verification, causal narrative editing,
-  vertical reframing, safe-zone CJK subtitles, and EBU R128 loudness mastering), or when
-  diagnosing why an AI drama feels fake, jumpy, out-of-sync, or abrupt.
+  Battle-tested production methodology, continuity gates, automated prompt/plan linters,
+  and 16:9-to-9:16 Douyin/TikTok vertical mastering runbook for AI live-action short dramas.
+  用于 AI 真人短剧、古装/剧情短片、抖音/TikTok 9:16 竖屏精华剪辑、音画同出对口型、
+  大道具忽大忽小比例锁、左右伤口连戏、台词因果与时空过渡、竖屏安全区字幕与 -14 LUFS 母带验收，
+  以及诊断 AI 短剧假、跳切、口型错位或叙事突兀等问题。
 license: MIT
 ---
 
@@ -41,7 +40,7 @@ AI 视频模型在特写中极易把大型武器/道具缩成“玩具尺寸”�
 
 1. **大道具“出画边界”写法**：写 1.5–1.6m 长弓、长矛、长刀等近景提示词时，除标明真实物理长度外，必须硬写几何约束——**“两端弓梢/刃端必须延伸出画面上下边缘之外，特写中严禁出现完整两端”**。
 2. **同款锚定而非重绘**：同场相邻镜头直接用已验收的大道具成图作 `reference_image` 锚定比例、甲胄与袖口材质，避免跨镜“忽大忽小”或肩甲凭空消失。
-3. **全片横向道具对比图（必检）**：成片锁剪前，必须用 [prop_audit_sheet.py](./scripts/prop_audit_sheet.py) 把**全片所有出现核心道具的镜头按时间顺序拼在同一张对比图里**，肉眼通查比例、服饰、护甲与持握方式。
+3. **全片横向道具对比图与提示词预检（必检）**：发起批量视频生成前，先用 [audit_drama_plan.py](./scripts/audit_drama_plan.py) 静态检查提示词中的“长道具近景缺出画锁 / 左右伤位缺画左画右锚定 / 多人对白缺闭口锁”；成片锁剪前，必须用 [prop_audit_sheet.py](./scripts/prop_audit_sheet.py) 把**全片所有出现核心道具的镜头按时间顺序拼在同一张对比图里**，肉眼通查比例、服饰、护甲与持握方式。
 4. **受创/互动双侧锁定**：涉及中箭、受伤、递物时，提示词必须**同时写清“人体解剖左右 + 画面左右 + 背景地标”并声明对侧完好**，并挂终态图作参考；出片后逐帧抽检 5–6 帧排查“双箭分叉（`<`形）”或“扔掉后又凭空长出”等穿帮。
 5. **多镜合生拆拼优于整条报废**：合生视频若一镜好、一镜坏，用 [speech_envelope.py](./scripts/speech_envelope.py) 的 `--scene-cuts` 定位精确单帧切点，在切点前后各留 `±0.04s` 拼接两版好镜头，不盲目重抽。
 6. **台词/史实错误必须连原声一起重修**：一旦发现对白用词或史实有误，严禁“只改字幕不改声音”——同步改剧本→提示词→剪辑单→重抽视频，并**实际试听提取出的 WAV 原声**确认发音、断句与口型无误。
@@ -67,7 +66,7 @@ AI 视频模型在特写中极易把大型武器/道具缩成“玩具尺寸”�
 1. **禁止无脑居中裁切**：先用 [prop_audit_sheet.py](./scripts/prop_audit_sheet.py) 的 `--crop-9x16` 在 16:9 原帧上叠加绿色 `9:16` 裁切框与 `0.3–0.7` 横向标尺，**逐镜肉眼确认人脸、冠饰、武器不贴边不截断后再渲染**。
 2. **双人宽镜与横向动作改用有动机的横摇（Pan）**：两人间距超过 16:9 画宽 `32%` 时，绝不把两张脸卡在左右边缘削半边头；改为随说话人/动作轨迹从 `cx0` 线性横摇到 `cx1`（如从呼喊的副将摇到被架撤的主角，或顺拉弓发力轨迹从弓身摇到眼神）。
 3. **抖音/短视频平台安全区**：`1080×1920` 画布下，片头钩子标题与硬字幕全部约束在 **`x ∈ [60, 960]`（中心 `cx = 510` 避让右侧互动栏）** 与 **`y ∈ [150, 1480]`（字幕底基线 `y = 1430` 避让底部文案区）**；片头标题必须在首句对白出现前淡出（`<= 1.85s`）。
-4. **中文竖屏字幕语义断行 + RMS 精对齐**：先用 [speech_envelope.py](./scripts/speech_envelope.py) 读取 `0.25s` 音频能量包络定死对白起止点；每行 `<= 12` 个汉字、最多 2 行、禁止正则硬拆词语或孤立破折号，必须按语义停顿手工断句，并同步输出外挂 `.srt`。
+4. **中文竖屏字幕语义断行 + RMS 精对齐 + 渲染前预检**：先用 [speech_envelope.py](./scripts/speech_envelope.py) 读取 `0.25s` 音频能量包络定死对白起止点（无音轨镜头自动跳过）；每行 `<= 12` 个汉字、最多 2 行、禁止正则硬拆词语或孤立破折号，必须按语义停顿手工断句，并同步输出外挂 `.srt`。渲染前跑 [audit_drama_plan.py](./scripts/audit_drama_plan.py) `--plan vertical_plan.json` 拦住素材超长、配乐不足、片头撞字幕、同源跳切与悬空回调句。
 
 ---
 
