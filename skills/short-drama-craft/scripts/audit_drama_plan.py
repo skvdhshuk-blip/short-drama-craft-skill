@@ -50,6 +50,15 @@ BYSTANDER_LOCK_RE = re.compile(
     re.I,
 )
 
+FRACTURE_ACTION_RE = re.compile(
+    r"\b(?:snaps?|snapping|snapped|breaks?|breaking|broke|broken|cracks?|cracking|cracked|splits?|splitting)\b[^.\n]{0,40}\b(?:in\s+half|in\s+two|into\s+two)\b|折断|掰断|对半(?:弄断|掰开|折断)",
+    re.I,
+)
+RIGID_PROP_RE = re.compile(
+    r"\b(?:brush|pen|arrow|shaft|sword|blade|saber|spear|staff)\b|毛笔|笔杆|箭杆|横刀|长剑|木棍",
+    re.I,
+)
+
 ORPHAN_LEAD_RE = re.compile(r"^[—\-，。！？、；：,\.!?;:]")
 CALLBACK_PATTERNS = [
     (re.compile(r"^赏\s*[？?]"), ("赏",), "Callback question '赏？' lacks prior '赏' setup in earlier cues."),
@@ -120,6 +129,16 @@ def audit_prompts_file(path: Path, findings: list[dict]) -> int:
                 uid,
                 "Multi-subject dialogue shot lacks an explicit silent/closed-lips lock for non-speaking bystanders.",
             )
+
+        # 4. Thin rigid prop mid-shot fracture hallucination risk
+        if FRACTURE_ACTION_RE.search(sec) and RIGID_PROP_RE.search(sec):
+            add_finding(
+                findings,
+                "WARN",
+                "RIGID_PROP_FRACTURE",
+                uid,
+                "Snapping a thin rigid prop in half mid-shot often hallucinates twin tips/extra hands; prefer intact release/drop + crisp foley or a cutaway to separated halves.",
+            )
     return checked
 
 
@@ -167,6 +186,16 @@ def audit_vertical_plan(plan_path: Path, base_dir: Path | None, skip_media: bool
                     )
 
         zoom = max(1.0, float(cl.get("zoom", 1.0)))
+        cx0 = float(cl.get("cx0", 0.5))
+        cx1 = float(cl.get("cx1", cx0))
+        if 0.001 < abs(cx1 - cx0) < 0.05:
+            add_finding(
+                findings,
+                "WARN",
+                "MICRO_PAN_JITTER_RISK",
+                cid,
+                f"Micro-pan ({cx0:.3f}->{cx1:.3f}, delta={abs(cx1 - cx0):.3f}) risks yuv420p quantization jitter or residual drift; lock cx0==cx1 for single-subject shots or use >= 0.05 for motivated pans.",
+            )
         if prev_file is not None and str(src) == prev_file:
             ratio = max(zoom, prev_zoom) / min(zoom, prev_zoom)
             if ratio < 1.10:

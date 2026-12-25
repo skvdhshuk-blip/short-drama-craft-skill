@@ -338,9 +338,6 @@ def main() -> int:
             ch = max(2, min(max_even_h, int(math.floor((base_ch / zoom) / 2.0) * 2)))
             cy = max(0, min(src_h - ch, int(round((src_h - ch) * float(cl.get("cy", 0.32))))))
             max_x = max(0.0, src_w - cw)
-            x0 = max(0.0, min(max_x, cx0 * src_w - cw / 2.0))
-            x1 = max(0.0, min(max_x, cx1 * src_w - cw / 2.0))
-            x_expr = f"{x0:.1f}" if abs(x1 - x0) < 0.5 else f"{x0:.1f}+({x1 - x0:.1f})*min(1\\,t/{dur:.3f})"
 
             fades = []
             if float(cl.get("fade_in", 0.0)) > 0:
@@ -351,14 +348,50 @@ def main() -> int:
             fade_tail = ("," + ",".join(fades)) if fades else ""
 
             afade_out = max(0.02, float(cl.get("audio_fade_out", 0.02)))
-            vf = (
-                f"crop={cw}:{ch}:{x_expr}:{cy},"
-                f"scale={W}:{H}:flags=lanczos,"
-                f"unsharp=5:5:0.38:3:3:0.0,"
-                f"noise=alls=4:allf=t+u,"
-                f"fps={fps},format=yuv420p"
-                f"{fade_tail}"
-            )
+            if abs(cx1 - cx0) < 0.05:
+                # Lock static / single-subject shots to an even-pixel crop center to eliminate
+                # yuv420p 2px quantization jerks amplified by 2.5x-2.8x upscaling.
+                cx_mid = 0.5 * (cx0 + cx1)
+                x0_fixed = max(0, min(int(max_x), int(round((cx_mid * src_w - cw / 2.0) / 2.0) * 2)))
+                x0 = x1 = float(x0_fixed)
+                mode_tag = "static"
+                vf = (
+                    f"crop={cw}:{ch}:{x0_fixed}:{cy},"
+                    f"scale={W}:{H}:flags=lanczos,"
+                    f"unsharp=5:5:0.38:3:3:0.0,"
+                    f"noise=alls=4:allf=t+u,"
+                    f"fps={fps},format=yuv420p"
+                    f"{fade_tail}"
+                )
+            else:
+                # Supersample wide motivated pans in 2x yuv444p (1px chroma step -> 0.5px effective
+                # step at target resolution) with cosine ease-in-out.
+                if src_w * 16 >= src_h * 9:
+                    up_h = int(math.ceil((H * 2 * zoom) / 2.0) * 2)
+                    up_w = max(W * 2, int(math.ceil((up_h * src_w / src_h) / 2.0) * 2))
+                else:
+                    up_w = int(math.ceil((W * 2 * zoom) / 2.0) * 2)
+                    up_h = max(H * 2, int(math.ceil((up_w * src_h / src_w) / 2.0) * 2))
+                crop_w_up = W * 2
+                crop_h_up = H * 2
+                cy_up = max(0, min(up_h - crop_h_up, int(round((up_h - crop_h_up) * float(cl.get("cy", 0.32))))))
+                max_xu = max(0.0, up_w - crop_w_up)
+                xu0 = max(0.0, min(max_xu, cx0 * up_w - crop_w_up / 2.0))
+                xu1 = max(0.0, min(max_xu, cx1 * up_w - crop_w_up / 2.0))
+                x0 = max(0.0, min(max_x, cx0 * src_w - cw / 2.0))
+                x1 = max(0.0, min(max_x, cx1 * src_w - cw / 2.0))
+                x_expr = f"{xu0:.1f}+({xu1 - xu0:.1f})*0.5*(1-cos(PI*min(1\\,t/{dur:.3f})))"
+                mode_tag = "pan2x"
+                vf = (
+                    f"format=yuv444p,"
+                    f"scale={up_w}:{up_h}:flags=lanczos,"
+                    f"crop={crop_w_up}:{crop_h_up}:{x_expr}:{cy_up},"
+                    f"scale={W}:{H}:flags=lanczos,"
+                    f"unsharp=5:5:0.38:3:3:0.0,"
+                    f"noise=alls=4:allf=t+u,"
+                    f"fps={fps},format=yuv420p"
+                    f"{fade_tail}"
+                )
             seg_out = tmp / f"{idx:03d}_{cid}.mp4"
             if has_audio:
                 af = (
@@ -400,7 +433,7 @@ def main() -> int:
                 ce = round(min(cursor + dur, cursor + float(cue["rel_end"])), 3)
                 cues.append((cs, ce, list(cue["lines"])))
 
-            print(f"  {cid:8s} {dur:5.2f}s @ {cursor:6.2f}s (crop={cw}x{ch}, x={x0:.0f}->{x1:.0f}, z={zoom:.2f})", flush=True)
+            print(f"  {cid:8s} {dur:5.2f}s @ {cursor:6.2f}s (crop={cw}x{ch}, x={x0:.0f}->{x1:.0f}, z={zoom:.2f}, {mode_tag})", flush=True)
             cursor = round(cursor + dur, 3)
 
         print(f"=== 2. Concatenating {len(seg_files)} clips (total {cursor:.2f}s) ===", flush=True)

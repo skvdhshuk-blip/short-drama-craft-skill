@@ -2,7 +2,7 @@
 
 AI 真人短剧制作与抖音/竖屏精华剪辑实战技能包（Agent Skill）。
 
-本仓库把从零制作真人古装历史短剧（经历 **10 分钟后期配音翻车复盘 → 3 分钟音画同出重制 v1–v4 → 抖音 9:16 竖屏精华版 v1–v8 逐轮精修**）过程中踩过的真实深坑、可量化质量门禁与 FFmpeg 工程模板，沉淀为一份可直接给 AI Agent（Claude Code / Codex / Antigravity / OpenClaw 等）加载执行的标准 Skill。
+本仓库把从零制作两部真人古装历史短剧（**《兴教门之变》** 10 分钟后期配音翻车复盘 → 3 分钟音画同出与抖音 9:16 精华版 v1–v8，以及 **《明光殿伏刀》** v1–v6 建筑/器物考据、定制纯器乐闪避混音与双层光流去抖实战）过程中踩过的真实深坑、可量化质量门禁与 FFmpeg 工程模板，沉淀为一份可直接给 AI Agent（Claude Code / Codex / Antigravity / OpenClaw 等）加载执行的标准 Skill。
 
 ![《兴教门之变》抖音 9:16 竖屏精华版成片实拍抽帧](./assets/hero-vertical-showcase.jpg)
 
@@ -15,7 +15,10 @@ AI 真人短剧制作与抖音/竖屏精华剪辑实战技能包（Agent Skill�
 - 镜头剪成竖屏精华时**砍掉铺垫导致台词悬空、时空瞬移、高潮人物消失**；
 - 同机位跳切、解剖左右肩伤口穿帮、前景细绳在 9:16 放大穿帮；
 - `loudnorm` 按 `TP=-1.0` 压完经 AAC 编码回弹到 `-0.8 dBTP` 导致平台合规失败；
-- 中文竖屏字幕被正则硬拆断词、撞抖音右侧按钮或底部文案区。
+- 中文竖屏字幕被正则硬拆断词、撞抖音右侧按钮或底部文案区；
+- 刚性细道具单镜对半折断幻化**双笔毫**、宫门退化为**灰木破庙门**、古代博弈冒出**现代红骰子**；
+- 竖屏微摇触发 `yuv420p` 2px 量化回跳（5–6px 周期横跳）或源片 `18→24fps` 3:4 抽帧导致**人一直在抖**；
+- 音乐生成接口因剧情暴力词拒审，或固定音量 BGM 在台词与气口之间失衡。
 
 `short-drama-craft` 针对以上每一类问题提供**可执行门禁、提示词硬规则与即用检查脚本**，可独立使用，也可与 `short-drama` / `ffmpeg-skill` 组合使用。
 
@@ -45,6 +48,28 @@ AI 真人短剧制作与抖音/竖屏精华剪辑实战技能包（Agent Skill�
 
 ![三拍时空过渡与因果补链实拍](./assets/narrative-transition-funnel.jpg)
 
+---
+
+## 实战剧目二：《明光殿伏刀》（v1–v6 全流程检验与双层光流去抖）
+
+全部截图抽自《明光殿伏刀》v6 交付成片、原始 `.bak.mp4` 翻车备份及实测光流曲线：
+
+### 5. 《明光殿伏刀》9:16 竖屏版成片实拍（v6 · 四幕定制纯器乐 + 动态闪避 + 双层去抖）
+
+![《明光殿伏刀》抖音 9:16 竖屏精华版成片实拍](./assets/mingguangdian-vertical-showcase.jpg)
+
+### 6. 门禁拦截前后对比（刚性笔杆折断幻觉 / 灰木破庙门 / 现代红骰子穿越）
+
+![《明光殿伏刀》门禁修复前后对比](./assets/mingguangdian-before-after-cases.jpg)
+
+### 7. 全片 1.05m 鎏金环首横刀一致性横向审计
+
+![《明光殿伏刀》全片横刀一致性横向审计](./assets/mingguangdian-hengdao-prop-audit.jpg)
+
+### 8. 双层抖动光流诊断与零成本修复（`yuv420p` 裁切回跳 + `18→24fps` 3:4 抽帧死帧）
+
+![双层抖动光流诊断与修复曲线及插值帧目检](./assets/motion-jitter-and-pulldown-qc.jpg)
+
 ## 安装方式
 
 ### 方式一：通过 `skills` CLI 安装
@@ -70,12 +95,16 @@ cp -R short-drama-craft-skill/skills/short-drama-craft ~/.claude/skills/
 short-drama-craft-skill/
 ├── README.md
 ├── LICENSE
-├── assets/                                          # README 实拍效果、前后对比与脚本输出展示图（无 EXIF）
+├── assets/                                          # README 实拍效果、前后对比、光流曲线与脚本展示图（无 EXIF）
 │   ├── hero-vertical-showcase.jpg
 │   ├── before-after-cases.jpg
 │   ├── full-film-prop-audit.jpg
 │   ├── crop-9x16-pan-precheck.jpg
-│   └── narrative-transition-funnel.jpg
+│   ├── narrative-transition-funnel.jpg
+│   ├── mingguangdian-vertical-showcase.jpg
+│   ├── mingguangdian-before-after-cases.jpg
+│   ├── mingguangdian-hengdao-prop-audit.jpg
+│   └── motion-jitter-and-pulldown-qc.jpg
 └── skills/
     └── short-drama-craft/
         ├── SKILL.md                                 # 主运行手册与强制质量门禁
@@ -85,10 +114,11 @@ short-drama-craft-skill/
         │   ├── narrative-editing-gates.md           # 因果台词依赖审计、时空三拍过渡、核心情绪保留与消除同机位跳切
         │   └── vertical-mastering-and-qc.md         # 16:9→9:16 动态构图预检、抖音安全区与GY/T 288字幕、FFmpeg 9.x双遍母带与验收
         └── scripts/
-            ├── audit_drama_plan.py                  # 自动检查提示词连戏风险与竖屏剪辑 JSON（超长/配乐/字幕/跳切/悬空台词）
+            ├── audit_drama_plan.py                  # 自动检查提示词连戏风险（含折断幻觉）与竖屏计划（含微摇量化抖动）
+            ├── dejudder_pulldown.py                 # 扫描并分段光流修复 AI 视频 18→24fps 3:4 抽帧死帧（保原帧数/音轨）
             ├── prop_audit_sheet.py                  # 生成全片道具/构图横向对比图（支持 9:16 裁切框与 0.3–0.7 标尺预览）
             ├── speech_envelope.py                   # 输出 0.25s 音频 RMS 包络、对白起止区间与合生视频单帧切点
-            └── vertical_cut_template.py             # 16:9→1080×1920 竖屏动态跟拍、安全区字幕、三幕混音与 -14 LUFS 母带模板
+            └── vertical_cut_template.py             # 16:9→1080×1920 竖屏锁中心/2×yuv444p余弦横摇、安全区字幕与 -14 LUFS 母带模板
 ```
 
 ## 内置脚本快速预览
@@ -107,7 +137,11 @@ python3 skills/short-drama-craft/scripts/audit_drama_plan.py \
 python3 skills/short-drama-craft/scripts/prop_audit_sheet.py \
   --spec audit_spec.json --out prop_audit.jpg --crop-9x16
 
-# 4. 基于 JSON 剪辑配置一键生成 1080×1920 抖音安全区竖屏成片 + .srt
+# 4. 扫描并修复 AI 源片 18→24fps 3:4 抽帧顿挫（自动备份、按硬切点隔离、音轨无损直拷贝）
+python3 skills/short-drama-craft/scripts/dejudder_pulldown.py --scan ./videos/
+python3 skills/short-drama-craft/scripts/dejudder_pulldown.py --fix ./videos/clipA.mp4 --backup-dir ./videos/orig_pre_of
+
+# 5. 基于 JSON 剪辑配置一键生成 1080×1920 抖音安全区竖屏成片 + .srt（单人锁中心 / 宽镜 2× yuv444p 余弦横摇）
 python3 skills/short-drama-craft/scripts/vertical_cut_template.py \
   --config vertical_plan.json --out vertical_master.mp4
 ```
