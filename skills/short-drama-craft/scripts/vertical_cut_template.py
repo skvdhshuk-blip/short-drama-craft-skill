@@ -3,6 +3,8 @@
 
 Key engineering defaults baked in from real production lessons:
 - Per-shot subject-tracked animated crop (`cx0 -> cx1`, optional `zoom >= 1.12` punch-in)
+- Frame-exact & sample-locked `.mkv` intermediate segments (`24fps × 48kHz = 2,000 stereo samples/frame`, `tpad + trim=end_frame` + `apad + atrim=end_sample`) eliminating cumulative multi-cut concat A/V drift
+- Optional per-clip `audio_offset_ms` micro-trim (`>0` delays audio relative to video, `<0` advances)
 - Douyin/TikTok UI safe zone: x in [60..960] (cx=510), y in [150..1480], subtitle baseline y=1430
 - Pillow RGBA overlays for crisp CJK titles/subtitles (works even without ffmpeg libass/drawtext)
 - FFmpeg 9.x compliant (`-fps_mode cfr`, never deprecated `-vsync`)
@@ -30,6 +32,7 @@ Example config (`vertical_plan.json`):
       "file": "videos/shot01.mp4",
       "in": 0.0,
       "out": 2.5,
+      "audio_offset_ms": 0.0,
       "cx0": 0.50,
       "cx1": 0.50,
       "zoom": 1.0,
@@ -58,6 +61,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 W, H = 1080, 1920
+SR = 48000
 SAFE_CX = 510       # midpoint of Douyin safe horizontal span [60..960]
 SUB_MAX_W = 820     # keeps text strictly inside [100..920]
 SUB_BASELINE_Y = 1430
@@ -233,7 +237,7 @@ def main() -> int:
     resolved_clips: list[dict] = []
     pre_spans: dict[str, list[float]] = {}
     pre_cues: list[tuple[float, float, list[str]]] = []
-    pre_cursor = 0.0
+    pre_cum_frames = 0
     for idx, cl in enumerate(clips):
         cid = cl.get("id", f"S{idx + 1:02d}")
         src = resolve_path(cl["file"], base_dir)
@@ -250,12 +254,18 @@ def main() -> int:
                 clamped_t1 = round(max(t0 + 0.04, src_dur - 0.02), 3)
                 print(f"WARN: Clip {cid} out={t1:.3f}s slightly exceeds {src_dur:.3f}s; clamped to {clamped_t1:.3f}s", file=sys.stderr)
                 t1 = clamped_t1
-        dur = round(t1 - t0, 3)
+        n_frames = max(1, int(round((t1 - t0) * fps)))
+        dur = n_frames / float(fps)
+        s0_idx = int(round(pre_cum_frames * SR / float(fps)))
+        s1_idx = int(round((pre_cum_frames + n_frames) * SR / float(fps)))
+        n_samples = max(1, s1_idx - s0_idx)
+        pre_cursor = pre_cum_frames / float(fps)
+        next_pre_cursor = (pre_cum_frames + n_frames) / float(fps)
         act_key = str(cl.get("act", "1"))
         if act_key not in pre_spans:
-            pre_spans[act_key] = [pre_cursor, pre_cursor + dur]
+            pre_spans[act_key] = [pre_cursor, next_pre_cursor]
         else:
-            pre_spans[act_key][1] = pre_cursor + dur
+            pre_spans[act_key][1] = next_pre_cursor
 
         valid_cues: list[dict] = []
         for cue in cl.get("cues", []):
@@ -267,7 +277,7 @@ def main() -> int:
                 if count_cjk_chars(ln) > 12:
                     print(f"WARN: Clip {cid} subtitle line exceeds 12 CJK chars: {ln}", file=sys.stderr)
             cs = round(pre_cursor + float(cue["rel_start"]), 3)
-            ce = round(min(pre_cursor + dur, pre_cursor + float(cue["rel_end"])), 3)
+            ce = round(min(next_pre_cursor, pre_cursor + float(cue["rel_end"])), 3)
             pre_cues.append((cs, ce, lines))
             valid_cues.append({"rel_start": float(cue["rel_start"]), "rel_end": float(cue["rel_end"]), "lines": lines})
 
@@ -280,11 +290,14 @@ def main() -> int:
             "has_audio": has_audio,
             "t0": t0,
             "t1": t1,
+            "n_frames": n_frames,
+            "n_samples": n_samples,
             "dur": dur,
+            "audio_offset_ms": float(cl.get("audio_offset_ms", 0.0)),
             "act_key": act_key,
             "cues": valid_cues,
         })
-        pre_cursor = round(pre_cursor + dur, 3)
+        pre_cum_frames += n_frames
 
     if hook_card and pre_cues:
         hdur = float(hook_card.get("duration", 1.82))
@@ -313,15 +326,25 @@ def main() -> int:
         seg_files: list[Path] = []
         cues: list[tuple[float, float, list[str]]] = []
         act_spans: dict[str, list[float]] = {}
-        cursor = 0.0
+        cum_frames = 0
 
-        print(f"=== 1. Per-shot 9:16 reframing ({W}x{H} @ {fps}fps CFR) ===", flush=True)
+        print(f"=== 1. Per-shot 9:16 reframing ({W}x{H} @ {fps}fps CFR, frame/sample-locked) ===", flush=True)
         for idx, rc in enumerate(resolved_clips):
             cl = rc["raw"]
             cid = rc["id"]
             src = rc["src"]
             src_w, src_h, has_audio = rc["src_w"], rc["src_h"], rc["has_audio"]
             t0, dur = rc["t0"], rc["dur"]
+            n_frames, n_samples = rc["n_frames"], rc["n_samples"]
+            cursor = cum_frames / float(fps)
+            next_cursor = (cum_frames + n_frames) / float(fps)
+            off_s = rc["audio_offset_ms"] / 1000.0
+            raw_a_t0 = max(0.0, t0 - off_s)
+            extra_delay_ms = int(round((off_s - t0) * 1000.0)) if (off_s > 0 and t0 < off_s) else 0
+            min_t0 = min(t0, raw_a_t0)
+            pre_ss = max(0.0, min_t0 - 1.0) if min_t0 > 1.5 else 0.0
+            v_start = t0 - pre_ss
+            a_start = raw_a_t0 - pre_ss
             cx0, cx1 = float(cl.get("cx0", 0.5)), float(cl.get("cx1", cl.get("cx0", 0.5)))
             zoom = max(1.0, float(cl.get("zoom", 1.0)))
 
@@ -341,13 +364,15 @@ def main() -> int:
 
             fades = []
             if float(cl.get("fade_in", 0.0)) > 0:
-                fades.append(f"fade=t=in:st=0:d={float(cl['fade_in']):.3f}")
+                fades.append(f"fade=t=in:st=0:d={float(cl['fade_in']):.6f}")
             if float(cl.get("fade_out", 0.0)) > 0:
                 fo = float(cl["fade_out"])
-                fades.append(f"fade=t=out:st={max(0.0, dur - fo):.3f}:d={fo:.3f}")
+                fades.append(f"fade=t=out:st={max(0.0, dur - fo):.6f}:d={fo:.6f}")
             fade_tail = ("," + ",".join(fades)) if fades else ""
 
             afade_out = max(0.02, float(cl.get("audio_fade_out", 0.02)))
+            v_trim = f"trim=start={v_start:.6f}:duration={dur + 0.25:.6f},setpts=PTS-STARTPTS,"
+            v_lock = f"fps={fps},tpad=stop_mode=clone:stop_duration=0.25,trim=end_frame={n_frames},setpts=N/({fps}*TB),format=yuv420p{fade_tail}"
             if abs(cx1 - cx0) < 0.05:
                 # Lock static / single-subject shots to an even-pixel crop center to eliminate
                 # yuv420p 2px quantization jerks amplified by 2.5x-2.8x upscaling.
@@ -356,12 +381,12 @@ def main() -> int:
                 x0 = x1 = float(x0_fixed)
                 mode_tag = "static"
                 vf = (
+                    f"{v_trim}"
                     f"crop={cw}:{ch}:{x0_fixed}:{cy},"
                     f"scale={W}:{H}:flags=lanczos,"
                     f"unsharp=5:5:0.38:3:3:0.0,"
                     f"noise=alls=4:allf=t+u,"
-                    f"fps={fps},format=yuv420p"
-                    f"{fade_tail}"
+                    f"{v_lock}"
                 )
             else:
                 # Supersample wide motivated pans in 2x yuv444p (1px chroma step -> 0.5px effective
@@ -380,43 +405,46 @@ def main() -> int:
                 xu1 = max(0.0, min(max_xu, cx1 * up_w - crop_w_up / 2.0))
                 x0 = max(0.0, min(max_x, cx0 * src_w - cw / 2.0))
                 x1 = max(0.0, min(max_x, cx1 * src_w - cw / 2.0))
-                x_expr = f"{xu0:.1f}+({xu1 - xu0:.1f})*0.5*(1-cos(PI*min(1\\,t/{dur:.3f})))"
+                x_expr = f"{xu0:.1f}+({xu1 - xu0:.1f})*0.5*(1-cos(PI*min(1\\,t/{dur:.6f})))"
                 mode_tag = "pan2x"
                 vf = (
+                    f"{v_trim}"
                     f"format=yuv444p,"
                     f"scale={up_w}:{up_h}:flags=lanczos,"
                     f"crop={crop_w_up}:{crop_h_up}:{x_expr}:{cy_up},"
                     f"scale={W}:{H}:flags=lanczos,"
                     f"unsharp=5:5:0.38:3:3:0.0,"
                     f"noise=alls=4:allf=t+u,"
-                    f"fps={fps},format=yuv420p"
-                    f"{fade_tail}"
+                    f"{v_lock}"
                 )
-            seg_out = tmp / f"{idx:03d}_{cid}.mp4"
+            seg_out = tmp / f"{idx:03d}_{cid}.mkv"
+            input_args = (["-ss", f"{pre_ss:.6f}"] if pre_ss > 0 else []) + ["-i", str(src)]
             if has_audio:
+                delay_part = f"adelay=delays={extra_delay_ms}:all=1," if extra_delay_ms > 0 else ""
                 af = (
-                    f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
-                    f"afade=t=in:st=0:d=0.02,afade=t=out:st={max(0.0, dur - afade_out):.3f}:d={afade_out:.3f}"
+                    f"atrim=start={a_start:.6f}:duration={dur + 0.35:.6f},asetpts=PTS-STARTPTS,"
+                    f"aresample={SR},aformat=sample_fmts=s16:channel_layouts=stereo,{delay_part}"
+                    f"apad=pad_dur=0.35,atrim=end_sample={n_samples},asetpts=N/({SR}*TB),"
+                    f"afade=t=in:st=0:d=0.015,afade=t=out:st={max(0.0, dur - afade_out):.6f}:d={afade_out:.6f}"
                 )
                 seg_cmd = [
                     "ffmpeg", "-y", "-v", "error",
-                    "-ss", f"{t0:.3f}", "-i", str(src), "-t", f"{dur:.3f}",
+                    *input_args,
                     "-vf", vf, "-af", af,
                 ]
             else:
                 print(f"  WARN: Clip {cid} has no audio stream; padding silent stereo track.", file=sys.stderr)
                 seg_cmd = [
                     "ffmpeg", "-y", "-v", "error",
-                    "-ss", f"{t0:.3f}", "-i", str(src),
-                    "-f", "lavfi", "-t", f"{dur:.3f}", "-i", "anullsrc=r=48000:cl=stereo",
-                    "-t", f"{dur:.3f}",
+                    *input_args,
+                    "-f", "lavfi", "-t", f"{dur + 0.35:.6f}", "-i", f"anullsrc=r={SR}:cl=stereo",
                     "-map", "0:v:0", "-map", "1:a:0",
-                    "-vf", vf,
+                    "-vf", vf, "-af", f"atrim=end_sample={n_samples},asetpts=N/({SR}*TB)",
                 ]
             seg_cmd.extend([
-                "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-pix_fmt", "yuv420p",
+                "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-fps_mode", "cfr", "-pix_fmt", "yuv420p",
                 "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
-                "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
+                "-c:a", "pcm_s16le", "-ar", str(SR), "-ac", "2",
                 str(seg_out),
             ])
             sp.run(seg_cmd, check=True)
@@ -424,19 +452,20 @@ def main() -> int:
 
             act_key = rc["act_key"]
             if act_key not in act_spans:
-                act_spans[act_key] = [cursor, cursor + dur]
+                act_spans[act_key] = [cursor, next_cursor]
             else:
-                act_spans[act_key][1] = cursor + dur
+                act_spans[act_key][1] = next_cursor
 
             for cue in rc["cues"]:
                 cs = round(cursor + float(cue["rel_start"]), 3)
-                ce = round(min(cursor + dur, cursor + float(cue["rel_end"])), 3)
+                ce = round(min(next_cursor, cursor + float(cue["rel_end"])), 3)
                 cues.append((cs, ce, list(cue["lines"])))
 
-            print(f"  {cid:8s} {dur:5.2f}s @ {cursor:6.2f}s (crop={cw}x{ch}, x={x0:.0f}->{x1:.0f}, z={zoom:.2f}, {mode_tag})", flush=True)
-            cursor = round(cursor + dur, 3)
+            print(f"  {cid:8s} {dur:5.3f}s ({n_frames:3d}f/{n_samples:6d}s) @ {cursor:6.3f}s (crop={cw}x{ch}, x={x0:.0f}->{x1:.0f}, z={zoom:.2f}, {mode_tag})", flush=True)
+            cum_frames += n_frames
 
-        print(f"=== 2. Concatenating {len(seg_files)} clips (total {cursor:.2f}s) ===", flush=True)
+        cursor = cum_frames / float(fps)
+        print(f"=== 2. Concatenating {len(seg_files)} clips ({cum_frames}f = {cursor:.3f}s) ===", flush=True)
         concat_txt = tmp / "concat.txt"
         concat_txt.write_text("\n".join(f"file '{p}'" for p in seg_files), encoding="utf-8")
         joined_mkv = tmp / "joined.mkv"
@@ -462,7 +491,7 @@ def main() -> int:
                 fc_parts.append(
                     f"[{m_idx}:a]atrim=start={m_start:.3f}:duration={span:.3f},asetpts=PTS-STARTPTS,"
                     f"volume={gain_db}dB,afade=t=in:st=0:d=0.35,afade=t=out:st={max(0.0, span - 0.35):.3f}:d=0.35,"
-                    f"adelay={int(a_s * 1000)}|{int(a_s * 1000)}{tag}"
+                    f"adelay={int(round(a_s * 1000.0))}|{int(round(a_s * 1000.0))}{tag}"
                 )
                 mix_tags.append(tag)
             fc_parts.append(f"{''.join(mix_tags)}amix=inputs={len(mix_tags)}:duration=first:dropout_transition=0:normalize=0[mix]")

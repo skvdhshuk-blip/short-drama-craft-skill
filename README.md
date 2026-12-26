@@ -2,7 +2,7 @@
 
 AI 真人短剧制作与抖音/竖屏精华剪辑实战技能包（Agent Skill）。
 
-本仓库基于三部跨题材真人短剧的实战打磨——**《兴教门之变》**（后唐洛阳 · 10 分钟后期配音翻车复盘 → 3 分钟原生音画同出 + 抖音 9:16 精华版 v1–v8）、**《明光殿伏刀》**（北魏洛阳 · v1–v6 建筑/器物考据、定制纯器乐余弦闪避混音与双层光流去抖）与**《泳池边的收购案》**（现代热带黑色幽默商战 · v1–v4 真人原照去 UI 锁脸、多机位坐姿空间母版、1D 直轨推拉门、切出大景与实时航拍画中画全员在场锁及字速盲听门禁）——把踩过的真实深坑、场景化提示词规则、自动化检查脚本与 FFmpeg 工程模板沉淀为一份可直接给 AI Agent（Claude Code / Codex / Antigravity / OpenClaw 等）加载执行的标准 Skill。
+本仓库基于三部跨题材真人短剧的实战打磨——**《兴教门之变》**（后唐洛阳 · 10 分钟后期配音翻车复盘 → 3 分钟原生音画同出 + 抖音 9:16 精华版 v1–v8）、**《明光殿伏刀》**（北魏洛阳 · v1–v6 建筑/器物考据、定制纯器乐余弦闪避混音与双层光流去抖）与**《泳池边的收购案》**（现代热带黑色幽默商战 · v1–v5 真人原照去 UI 锁脸、多机位坐姿空间母版、1D 直轨推拉门、切出大景与实时航拍画中画全员在场锁、字速盲听门禁，以及 24 镜帧—采样硬锁将后半段 `-281.7 ms` 累积音画漂移清零至 `0.0 ms`）——把踩过的真实深坑、场景化提示词规则、自动化检查脚本与 FFmpeg 工程模板沉淀为一份可直接给 AI Agent（Claude Code / Codex / Antigravity / OpenClaw 等）加载执行的标准 Skill。
 
 ## 三片成片总览（同一套 Skill · 横跨古装战争、宫廷权谋与真人原照现代喜剧）
 
@@ -141,7 +141,8 @@ short-drama-craft-skill/
             ├── dejudder_pulldown.py                 # 扫描并分段光流修复 AI 视频 3:4 抽帧死帧（SHA-256 防旧备份误覆盖）
             ├── prop_audit_sheet.py                  # 生成全片道具/构图横向对比图（含 9:16 裁切框与标尺预览）
             ├── speech_envelope.py                   # 输出 0.25s 音频 RMS 包络、对白起止点与合生视频单帧切点
-            └── vertical_cut_template.py             # 16:9→1080×1920 竖屏锁中心/2×yuv444p余弦横摇与 -14 LUFS 母带模板
+            ├── verify_av_sync.py                    # 逐镜交叉相关 + 切镜帧检测，拦截多镜拼接累积音画漂移
+            └── vertical_cut_template.py             # 16:9→1080×1920 帧—采样硬锁/锁中心/2×yuv444p余弦横摇与 -14 LUFS 母带模板
 ```
 
 ## 内置脚本快速预览
@@ -164,9 +165,13 @@ python3 skills/short-drama-craft/scripts/prop_audit_sheet.py \
 python3 skills/short-drama-craft/scripts/dejudder_pulldown.py --scan ./videos/
 python3 skills/short-drama-craft/scripts/dejudder_pulldown.py --fix ./videos/clipA.mp4 --backup-dir ./videos/orig_pre_of
 
-# 5. 基于 JSON 剪辑配置一键生成 1080×1920 抖音安全区竖屏成片 + .srt（单人锁中心 / 宽镜 2× yuv444p 余弦横摇）
+# 5. 基于 JSON 剪辑配置一键生成 1080×1920 抖音安全区竖屏成片 + .srt（.mkv 帧—采样硬锁 / 锁中心 / 2× yuv444p 余弦横摇）
 python3 skills/short-drama-craft/scripts/vertical_cut_template.py \
   --config vertical_plan.json --out vertical_master.mp4
+
+# 6. 交叉相关 + 切镜帧检测：核验横竖双版成片全部对白镜音画同步（拦截容器质检漏掉的后半段累积漂移）
+python3 skills/short-drama-craft/scripts/verify_av_sync.py \
+  --plan vertical_plan.json --master vertical_master.mp4 --max-drift-ms 35
 ```
 
 ## 许可协议

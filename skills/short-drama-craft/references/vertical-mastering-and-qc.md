@@ -66,24 +66,44 @@
 
 ---
 
-## 3. FFmpeg 9.x 兼容与双遍 EBU R128 音频母带
+## 3. 多镜零漂移拼接、FFmpeg 9.x 兼容与双遍 EBU R128 音频母带
 
-### 3.1 FFmpeg 9.x 避坑
+### 3.1 多镜拼接“帧—采样硬锁”：根治后半段累积音画不同步（实测 `-281.7 ms → 0.0 ms`）
+在 24 镜全片交付中曾出现“前 2 镜完全同步、中段微偏、尾镜明显音早于画”的隐蔽 bug——**而 `ffmpeg-skill check.py` 依然报告 `0 FAIL`、`0 missing frames`、`constant 24fps`**：
+
+- **先排原片再查剪辑**：按 `1/24s`（`41.7 ms`）逐帧抽图并叠标每帧音频 RMS dB，确认原片本身是否为 0 帧原生对齐（例如闭唇 `-75 dB` → 启唇 `-11 dB`）。原片同步时**绝不要盲目重抽烧积分**。
+- **真实根因**：剪辑表中的小数时长（`2.55s`、`6.52s`、`6.30s`、`7.22s` 等）不是 `1/24 s` 的整数倍；经 `.mp4` 中间段 + `fps=24` 切片时，每段视频被向上取整补帧（24 段累计多出 `~8` 帧），而 `pcm_s16le` 音频严格保持小数时长，导致拼接后 `D02: +8 ms → D07: -60 ms → D16: -185 ms → D24: -281.7 ms`（**提前约 6.8 帧**）。
+- **零漂移硬不变量**：`24fps × 48000 Hz` 下 **1 视频帧 === 严格 `2,000` 个立体声 PCM 采样**。所有切片管线（16:9 横屏、9:16 竖屏、动态 BGM）必须共用同一整数帧时钟：
+  1. `n_frames = max(1, round((t_out - t_in) * fps))`，`seg_dur = n_frames / fps`；
+  2. 累积采样数 `n_samples = round((cum_frames + n_frames) * 48000 / fps) - round(cum_frames * 48000 / fps)`（24fps 下严格等于 `n_frames * 2000`）；
+  3. 中间段容器一律使用 **`.mkv`**（绝不用 `.mp4`，避免 edit-list / track-duration 取整），滤镜链强制双锁：
+     ```text
+     # 视频（trim 后严格锁死 n_frames 帧）
+     trim=start={v_start:.6f}:duration={seg_dur+0.25:.6f},setpts=PTS-STARTPTS,...,fps=24,tpad=stop_mode=clone:stop_duration=0.25,trim=end_frame={n_frames},setpts=N/(24*TB),format=yuv420p
+
+     # 音频（trim 后严格锁死 n_samples 采样；可选 adelay 支持 per-clip audio_offset_ms 微调）
+     atrim=start={a_start:.6f}:duration={seg_dur+0.35:.6f},asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=s16:channel_layouts=stereo,apad=pad_dur=0.35,atrim=end_sample={n_samples},asetpts=N/(48000*TB),afade=...
+     ```
+  4. 字幕时间戳、多幕配乐 `adelay` 与 `loudnorm` 混音全部由 `cum_frames / fps` 推导；最终 MP4 封装**禁止**再传四舍五入的 `-t {total_dur:.3f}`。
+  5. **镜内 `50ms` 人声包络精修**：消除全局漂移后，再按 `50ms` RMS 能量谷微调多句长镜内部的字幕切换点，防止上一句字幕拖尾侵占下一句开口。
+  - 以上机制已内置于 [vertical_cut_template.py](../scripts/vertical_cut_template.py) 与 [audit_drama_plan.py](../scripts/audit_drama_plan.py)（实测 24 镜双版成片 `video=2809f (117.041667s)` / `audio=117.041687s`，全部 15 个对白镜 **`MAX |A - V| = 0.0 ms`**）。
+
+### 3.2 FFmpeg 9.x 兼容
 - **帧率参数**：FFmpeg 9.x 已移除旧参数 `-vsync cfr`，必须使用 **`-fps_mode cfr`**。
 - **无 `libass` / `drawtext` 环境**：Homebrew 等部分精简构建不含 `libass` 与 `freetype`，统一使用 **Pillow 渲染 RGBA 透明描边 PNG + FFmpeg `overlay=0:0:enable='between(t,s,e)'`**，跨平台一致且字体描边投影完全可控。
 
-### 3.2 多幕配乐动态闪避（Cosine Ducking）+ 终局死静
+### 3.3 多幕配乐动态闪避（Cosine Ducking）+ 终局死静
 - 先把每段竖屏切片连同原声对白/环境声无损拼接（`pcm_s16le 48kHz stereo`）；
 - 按剧情幕次对配乐独立设定增益与淡入淡出，并核对每条配乐总时长大于对应幕次跨度；
 - **采样级余弦对白闪避**：不要整条幕次死压一个固定音量（容易出现动作空镜配乐太弱、对白段又偏吵）。在 `48kHz` 上根据真实对白窗口生成余弦包络（推荐 **`0.25s` 下潜 attack / `0.45s` 释放 release**），对白期自动压低给嗓音让出清晰度，动作与眼神气口自动平滑推起 **`+6~7 dB`** 撑满张力；
 - **终局留静（Act 4）**：在最后一句轻声告别台词与标志性绝响音效处，将配乐淡出归零，靠纯静把情绪拉到顶点。
 
-### 3.3 防 AAC 真峰值超标（关键经验！）
+### 3.4 防 AAC 真峰值超标（关键经验！）
 - 抖音/TikTok 推荐响度规范为 **`-14 ± 2 LUFS`**、真峰值 **`<= -1.0 dBTP`**。
 - **踩坑实测**：如果在 PCM 阶段用 `loudnorm=I=-14:TP=-1.0` 做双遍归一化，后续转成有损 `AAC 192k` 时，编码器会产生 `0.2–0.4 dB` 的帧间真峰值回弹，导致成片实测 `-0.8 dBTP` 并被合规检查判 `FAIL`！
 - **标准解法**：双遍 `loudnorm` 目标真峰值统一设为 **`TP=-1.6`**（`loudnorm=I=-14:TP=-1.6:LRA=11`），实测编码为 AAC 后稳定落在 **`-14.2 ~ -14.4 LUFS`** 与 **`-1.1 ~ -1.5 dBTP`**，100% 稳定通过平台门禁。
 
-### 3.4 推荐成片封装参数（含完整 BT.709 VUI 标签与静音兜底）
+### 3.5 推荐成片封装参数（含完整 BT.709 VUI 标签与静音兜底）
 ```text
 # 最终滤镜链末尾显式写入完整 BT.709 色域/传输/矩阵元数据（避免部分播放器与 check.py 报 untagged）
 format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709
@@ -108,10 +128,13 @@ format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709
    - 分辨率 `1080×1920`（9:16）、`24fps` 恒定帧率（`0 missing / 0 gaps`）、`h264 / yuv420p / bt709`、`aac 2ch 48000Hz`；
    - 响度 `-14 ± 2 LUFS`、真峰值 `<= -1.0 dBTP`；
    - `0%` 异常黑帧、`0.0s` 冻结帧、`0` 闪帧、`0%` 异常静音、`0` 音频断档（若安装了 `ffmpeg-skill`，直接执行 `check.py <mp4> --platform tiktok --content`）。
-2. **成片视觉与听觉复核**：
-   - 从**最终生成的 MP4** 抽取本次所有改动镜、新增过渡镜及全片核心道具镜头的拼接图，肉眼核查构图、人脸、道具比例、字幕安全区；
+2. **跨镜音画同步交叉相关检验（必跑）**：
+   - 运行 `python3 skills/short-drama-craft/scripts/verify_av_sync.py --plan vertical_plan.json --master <mp4>`（横屏与竖屏各跑一次）；
+   - 确认解码视频帧数与预期总帧数一致、流级 `|A - V| <= 35 ms`，且全部对白镜 `MAX |A_start - V_cut| <= 35 ms`（帧—采样硬锁管线下目标为 **`0.0 ms`**）。
+3. **成片视觉与听觉复核**：
+   - 从**最终生成的 MP4** 抽取本次所有改动镜、新增过渡镜、尾段切镜帧（带每帧 dB 标尺）及全片核心道具镜头的拼接图，肉眼核查构图、人脸、口型、道具比例与字幕安全区；
    - 对重抽过的对白镜提取 WAV 实听一遍。
-3. **私有对象存储（OSS / S3）分发校验**：
+4. **私有对象存储（OSS / S3）分发校验**：
    - 保持存储桶为 `private`，绝不改为公共读；
    - 上传后执行对象 `stat`，核对远端 `Content-Length` 与本地字节数完全一致；
    - 签发限时 `GET` 预签名链接后，使用 **`curl -sS -D - -o /dev/null -r 0-15 "$SIGNED_URL"`** 验证返回 `HTTP/1.1 206 Partial Content` 与正确 `Content-Range`（**不要用 `curl -I`**，`HEAD` 方法在仅签 `GET` 的链接上会返回 `403 Forbidden`）。

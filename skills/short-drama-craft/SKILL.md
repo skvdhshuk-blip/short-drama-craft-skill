@@ -8,7 +8,7 @@ description: >-
   水陆分区防桌椅入水、音画同出对口型（same_pass）字速上限与全片拼接 WAV 盲听、旁观者闭口锁、
   1D 直轨推拉门物理落锁、冷兵器长道具出画比例锁、四元受创锚定、刚性细道具禁折断幻觉、
   零旁白道具叙事、三拍时空过渡、纯声学定制配乐与 48kHz 余弦对白闪避、yuv420p 裁切微抖消除、
-  18→24fps 3:4 抽帧光流去卡顿与 -14 LUFS 双轨验收。
+  18→24fps 3:4 抽帧光流去卡顿、多镜拼接帧—采样硬锁（24fps×48kHz零累积漂移）、交叉相关音画同步门禁与 -14 LUFS 双轨验收。
 license: MIT
 ---
 
@@ -37,7 +37,8 @@ license: MIT
 | [audit_drama_plan.py](./scripts/audit_drama_plan.py) | 静态体检提示词与竖屏剪辑 JSON：拦截 `PROP_SCALE_EDGE_BLEED`、`ANATOMICAL_SCREEN_SIDE`、`BYSTANDER_LIP_LOCK`、`RIGID_PROP_FRACTURE`、`DIALOGUE_SPEECH_RATE`、`GATE_MECHANISM_HALLUCINATION`、`AERIAL_WATER_FURNITURE_BLEED`、`MICRO_PAN_JITTER_RISK`、`SAME_SOURCE_JUMP_CUT`、`CALLBACK_DEPENDENCY` 与超长/撞字幕 |
 | [prop_audit_sheet.py](./scripts/prop_audit_sheet.py) | 导出全片同道具/同角色横向对比图；加 `--crop-9x16` 叠绿色裁切框与 `0.3–0.7` 横向标尺预检 |
 | [dejudder_pulldown.py](./scripts/dejudder_pulldown.py) | 纯标准库扫描 AI 源片 `18→24fps` 3:4 抽帧停顿（`--scan`），并按硬切点分段光流重采样回真 `24fps`（`--fix`，SHA-256 校验防重抽后旧备份误覆盖新片、归档旧备份、原帧数与音轨 1:1 保留；重调参数时传 `--reprocess`） |
-| [vertical_cut_template.py](./scripts/vertical_cut_template.py) | `16:9→1080×1920` 竖屏母带管线：单主体偶数像素锁中心、宽镜 `2× yuv444p` 余弦横摇、抖音安全区描边字幕、多幕混音、双遍 `TP=-1.6` 响度与完整 BT.709 输出 |
+| [vertical_cut_template.py](./scripts/vertical_cut_template.py) | `16:9→1080×1920` 竖屏母带管线：`.mkv` 帧—采样硬锁防多镜累积音画漂移、单主体偶数像素锁中心、宽镜 `2× yuv444p` 余弦横摇、抖音安全区描边字幕、多幕混音、双遍 `TP=-1.6` 响度与完整 BT.709 输出 |
+| [verify_av_sync.py](./scripts/verify_av_sync.py) | 交叉相关 + 切镜帧检测工具：对成片 MP4 逐镜实测 `A_start - V_cut` 与解码流总时长差（兼容 `numpy` 加速与纯标准库回退），拦截容器质检漏掉的后半段累积音画不同步 |
 
 ---
 
@@ -86,6 +87,11 @@ license: MIT
 - **双层抖动先诊断、零成本修复（切勿盲目烧积分重抽）**：
   1. **裁切层 `yuv420p` 量化回跳**：`1344×768` `4:2:0` 直接跑浮点 `crop` 会对齐 2px 偶数步进，放大 2.6× 后形成 `5–6px` 周期回跳。单主体镜必须锁死偶数像素静态中心（`cx0 == cx1`）；仅对 `|cx1 - cx0| >= 0.05` 的宽镜横摇转 `yuv444p` 做 `2×` 超采样（等效 `0.5px` 步进）+ 余弦缓动再缩回 `1080×1920`（已内置于 `vertical_cut_template.py`）。
   2. **源片层 `18→24fps` 3:4 抽帧微顿**：锁死裁切后仍觉 6Hz 顿挫时，先用 `dejudder_pulldown.py --scan` 确认是否含 `n % 4 == 3` 死帧；再跑 `--fix`（自动按硬切点隔离防串镜重影 + `aobmc/bidir` 光流插值 + 仅插值帧轻 `unsharp=3:3:0.35` 保持颗粒一致 + 帧数与音轨 1:1 保留）。
+- **多镜拼接“帧—采样硬锁”与镜内 `50ms` 分句切点（根治后半段累积音画不同步）**：
+  - **先排原片再排剪辑**：遇到后半段嘴型与人声脱节，先按 `1/24s` 抽帧叠加每帧 dB 核查源片原生口型（若原片 0 帧对齐，严禁盲目重抽烧积分）。
+  - **根因（为何 `check.py` 全绿仍会差近 7 帧）**：切片时长带小数帧（如 `2.55s`、`6.52s`、`7.22s`）并经 `.mp4` 中间段拼接时，`fps=24` 会将每段视频向上凑整帧（24 段多出 8 帧 ≈ `+281.7 ms`），而 `pcm_s16le` 音频严格保留小数时长，造成越往后声音抢跑越多（末镜达 `-281.7 ms` / ~6.8 帧提前）。
+  - **硬不变量**：每段必须先量化为整数帧 `N_k = max(1, round((out - in) * fps))`，并以 `seg_dur = N_k / fps` 与累积采样差 `S_k`（`24fps × 48kHz` 下**每帧严格 `2,000` 立体声采样**）经 **`.mkv`** 中间段输出：`tpad=stop_mode=clone,trim=end_frame=N_k,setpts=N/(fps*TB)` 配 `apad,atrim=end_sample=S_k,asetpts=N/(48000*TB)`；字幕、动态 BGM 与 `adelay` 统一由 `cum_frames / fps` 驱动，最终封装禁止再加取整的 `-t`；长对白镜的镜内分句字幕再按 `50ms` 人声能量谷收紧切点。
+  - **自动化门禁**：横竖双版渲染后必跑 `verify_av_sync.py`，要求解码总时长差与每镜 `|A_start - V_cut| <= 35 ms`（实测稳定 `0.0 ms`）。
 - **纯声学定制配乐 + 48kHz 余弦闪避 + 终局留静**：向音乐生成接口提词严禁出现 `assassination / blood / pierces` 等暴力剧情词，只写编制、调式、速度与织体并开 `force_instrumental`；混音按对白窗口做余弦闪避（`0.25s` 下潜 / `0.45s` 释放，气口自然推升 `+6~7 dB`），并在最后一句核心收尾台词前归零留静。
 - **抖音安全区、语义断行与母带封装**：`1080×1920` 下文字与钩子标题严守 `x ∈ [60, 960]`（中轴 **`cx = 510`**）、`y ∈ [150, 1480]`（字幕底基线 **`y = 1430`**），片头钩子 `<= 1.85s` 在首句对白前淡出；按 `speech_envelope.py` 对齐时间戳，单行 `<= 12` 汉字最多 2 行并同步输出 `.srt`。FFmpeg 9.x 用 `-fps_mode cfr`、无 `libass` 时用 Pillow RGBA PNG 叠加；双遍 `loudnorm` 目标 **`TP=-1.6`**（使 AAC 192k 编码后稳定在 `-1.1 ~ -1.5 dBTP`），显式写入完整 `bt709` 元数据与 `-movflags +faststart`。
 
@@ -108,8 +114,8 @@ license: MIT
 | **门禁 2 · 道具、物理与原声** | `audit_drama_plan.py --prompts` 零未处置告警（长武器出画、四元受创、闭口锁、禁刚体折断、**字速上限、1D 直轨推拉门、俯拍水陆分区**）；`prop_audit_sheet.py` 全片横向道具与坐姿母版通检一致；强交互镜头 6 帧 / 铁门 8 帧连续排查无穿模或悬浮门栓；**全片对白拼接成一条 `16kHz mono WAV` 完整盲听无伪中文乱码**。 |
 | **门禁 3 · 叙事与节奏** | 保留对白 0 悬空回调句；剧烈空间转移具备三拍过渡；情感锚点人物完整保留；无同机位跳切。 |
 | **门禁 4 · 竖屏构图与排版** | `--crop-9x16` 逐镜核查无削脸/断冠/前景穿帮；`audit_drama_plan.py --plan ... --strict` 通过（`errors=0 warnings=0`，无 `MICRO_PAN_JITTER_RISK`）；片头不撞首句字幕。 |
-| **门禁 5 · 去顿与母带合成** | 对检出 3:4 抽帧的源片完成分段光流去顿且插值帧目检无重影；余弦闪避自然、Act 4 留静；双遍 `loudnorm`（`TP=-1.6`）、`24fps CFR`、`yuv420p`、`bt709` 完整封装。 |
-| **门禁 6 · 双轨交付验收** | 机检 `0 FAIL`（时长/分辨率/恒定帧率/响度 `-14 ± 2 LUFS`/真峰值 `<= -1.0 dBTP`/0 黑屏/0 冻结/0 断档）；从最终 MP4 抽帧目检+试听重修句；私有 OSS/S3 上传后 `stat` 字节一致且 `curl -r 0-15` 实测 `HTTP/1.1 206 Partial Content`。 |
+| **门禁 5 · 去顿与母带合成** | 对检出 3:4 抽帧的源片完成分段光流去顿且插值帧目检无重影；**全部切片采用 `.mkv` 帧—采样硬锁（`N_k` 帧 / `N_k×2000` 采样 @ 24fps×48kHz）与 `cum_frames / fps` 统一时钟，末段字幕按 `50ms` 气口对齐**；余弦闪避自然、末幕留静；双遍 `loudnorm`（`TP=-1.6`）、`24fps CFR`、`yuv420p`、`bt709` 完整封装且不加取整 `-t`。 |
+| **门禁 6 · 双轨交付验收** | 机检 `0 FAIL`（时长/分辨率/恒定帧率/响度 `-14 ± 2 LUFS`/真峰值 `<= -1.0 dBTP`/0 黑屏/0 冻结/0 断档）；**`verify_av_sync.py` 实测双版成片 `MAX |A - V| <= 35 ms`（目标 `0.0 ms`）且解码音视频时长一致**；从最终 MP4 抽帧目检+试听重修句；私有 OSS/S3 上传后 `stat` 字节一致且 `curl -r 0-15` 实测 `HTTP/1.1 206 Partial Content`。 |
 
 ---
 
@@ -131,6 +137,8 @@ license: MIT
 | 给单主体竖屏镜配 `0.01–0.03` 微摇导致 `yuv420p` 周期横跳 | 单人镜锁死偶数像素 `cx0 == cx1`；宽镜 `>= 0.05` 走 `2× yuv444p` 余弦横摇 |
 | 看到画面发抖就直接烧积分重抽视频模型 | 先测光流位移与 `mod4` 抽帧率，裁切量化/3:4 抽帧均可用本机工具零成本根治 |
 | 音乐生成提示词夹带刺杀/流血等剧情暴力词 | 只写乐器、调式、BPM、织体并开启纯器乐模式 |
+| 小数时长直接切 `.mp4` 中间段后 `concat` 拼接，或只看 `check.py` 放行音画同步 | 统一量化整数帧 `N_k` + 精确采样 `S_k` 走 `.mkv` 硬锁拼接，用 `verify_av_sync.py` 实测每镜 `A_start - V_cut`（目标 `0.0 ms`） |
+| 发现后半段嘴型不同步就直接烧积分重抽末镜视频 | 先按 `1/24s` 帧+dB 排查源片原生口型，区分剪辑累积漂移与原片问题再修复 |
 | 双遍 `loudnorm` 直接设 `TP=-1.0` 后转 AAC | 设 `TP=-1.6`，确保 AAC 编码后稳定落在 `-1.1 ~ -1.5 dBTP` |
 | 用 `curl -I` 测仅签 `GET` 的预签名链接 | 用 `curl -sS -D - -o /dev/null -r 0-15 "$URL"` 验 `206 Partial Content` |
 | 把密钥、本机用户名路径或私有桶名写进提示词/仓库 | 凭据仅走环境变量/受保护配置，公开前跑全仓脱敏扫描 |

@@ -209,6 +209,7 @@ def audit_prompts_file(path: Path, findings: list[dict]) -> int:
 def audit_vertical_plan(plan_path: Path, base_dir: Path | None, skip_media: bool, findings: list[dict]) -> int:
     cfg = json.loads(plan_path.read_text(encoding="utf-8"))
     root = base_dir.resolve() if base_dir else plan_path.resolve().parent
+    fps = int(cfg.get("fps", 24))
     clips = cfg.get("clips", [])
     music_cfg = cfg.get("music", {})
     hook_card = cfg.get("hook_card")
@@ -219,7 +220,7 @@ def audit_vertical_plan(plan_path: Path, base_dir: Path | None, skip_media: bool
 
     act_spans: dict[str, list[float]] = {}
     all_cues: list[tuple[float, float, list[str], str]] = []
-    cursor = 0.0
+    cum_frames = 0
     prev_file: str | None = None
     prev_zoom = 1.0
 
@@ -229,7 +230,10 @@ def audit_vertical_plan(plan_path: Path, base_dir: Path | None, skip_media: bool
         if t0 < 0 or t0 >= t1:
             add_finding(findings, "ERROR", "CLIP_TIME_RANGE", cid, f"Invalid clip time range: in={t0}, out={t1}.")
             continue
-        dur = round(t1 - t0, 3)
+        n_frames = max(1, int(round((t1 - t0) * fps)))
+        dur = n_frames / float(fps)
+        cursor = cum_frames / float(fps)
+        next_cursor = (cum_frames + n_frames) / float(fps)
 
         rel_file = str(cl.get("file", ""))
         src = Path(rel_file)
@@ -275,14 +279,14 @@ def audit_vertical_plan(plan_path: Path, base_dir: Path | None, skip_media: bool
 
         act_key = str(cl.get("act", "1"))
         if act_key not in act_spans:
-            act_spans[act_key] = [cursor, cursor + dur]
+            act_spans[act_key] = [cursor, next_cursor]
         else:
-            act_spans[act_key][1] = cursor + dur
+            act_spans[act_key][1] = next_cursor
 
         for cue in cl.get("cues", []):
             lines = [str(ln) for ln in cue.get("lines", []) if str(ln).strip()]
             cs = round(cursor + float(cue.get("rel_start", 0.0)), 3)
-            ce = round(min(cursor + dur, cursor + float(cue.get("rel_end", 0.0))), 3)
+            ce = round(min(next_cursor, cursor + float(cue.get("rel_end", 0.0))), 3)
             cdur = ce - cs
             if not lines:
                 add_finding(findings, "WARN", "SUBTITLE_FORMAT", cid, f"Empty subtitle cue at {cs:.2f}s.")
@@ -299,7 +303,7 @@ def audit_vertical_plan(plan_path: Path, base_dir: Path | None, skip_media: bool
                     add_finding(findings, "WARN", "SUBTITLE_FORMAT", cid, f"Line starts with orphan dash/punctuation: '{ln}'")
             all_cues.append((cs, ce, lines, cid))
 
-        cursor = round(cursor + dur, 3)
+        cum_frames += n_frames
 
     # Check music overrun
     for act_k, m_spec in sorted(music_cfg.items()):
