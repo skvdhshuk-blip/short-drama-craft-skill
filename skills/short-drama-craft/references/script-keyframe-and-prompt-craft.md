@@ -58,6 +58,12 @@
 - **删掉本镜不在场的人名**：把公用设定段拼进单镜前，务必删去不在场的角色名与看不见的陈设，否则模型极易把顺带提到的旁人画进画面；**特写与道具插入镜不带全局房间尺寸描述**（防模型为了画全房间把特写拉远成全景）。
 - **只画静态 `起点`，禁抢跑 `终点`**：首帧提示词不得出现“先、随后、接着”等过程词，也不得提前画入动作结束后的状态（如起手手垂身侧，首帧严禁已握住刀柄/门栓）。
 
+### 2.3 口型和画外音
+
+1. 对口型镜先让双唇和下颌可见。近景可试略转向镜头、自然微张唇。只对听者写闭口，别把表情约束用在说话人身上。
+2. 如果转身遮住尾句，把离场拆到下一镜。前镜保留呼吸和重心变化，后镜留环境音。
+3. 广播、电话等声源易混淆时加字幕标签，如 `【系统广播】`。画内人物只做反应。
+
 ---
 
 ## 3. 音画同出视频提示词标准骨架（H3 三段 / 六段模板）
@@ -71,20 +77,33 @@
 - 若平台/模型带提示词自动扩写参数（如 `prompt_expansion_mode`），需要严格逐字保留对白时设为 **`disabled`**，避免扩写器擅自篡改台词用词。
 - 无论何种模式，**无画外配乐时务必显式写死 `non_diegetic_music: N/A`**，防止模型私自混入杂乱野配乐污染后期动态闪避。
 
-### 3.2 `full-reference` 六段式可复制模板（英文画面 + 中文逐字 `<d>` 台词）
+### 3.2 可直接校验的视频单元
 
-```text
-subject_definitions: <Subject 1> is the speaker from <Picture 2> (keep face structure, glasses/mole/hairline, and wardrobe consistent). <Subject 2> is the seated listener from <Picture 3>. <Picture 1> supplies the opening framing and seated spatial anchor.
-summary: One-sentence beat summary of the shot action and emotional turn.
-retention_analysis: <Picture 1> (appears in [Shot 1]): fully_preserved - framing, seating positions, table props, and landmark placement guide the shot. <Subject 1> (appears in [Shot 1]): fully_preserved - identity and clothing stay consistent. <Subject 2> (appears in [Shot 1]): fully_preserved - remains silent and seated on frame side. <Audio 1>: reference - vocal timbre and pitch age guide <Subject 1> only; do not copy original emotion, reverb, or background noise.
-detailed_description: [Shot 1] Medium close-up, 50mm lens, steady camera. <Subject 1> (S1) looks directly toward <Subject 2>, speaks clear natural Mandarin (<= 6.2 CJK chars/sec, NO chuckling/laughing qualifiers before <d>): <d>[Chinese] 逐字台词正文</d> Meanwhile <Subject 2> stays completely silent with lips firmly closed, subtly reacting with eyebrows/eyes only.
-overall_soundscape: Realistic ambient bed matching the location (distant wind, pool ripples, fabric rustle, crisp prop foley); no overlapping voices.
-non_diegetic_music: N/A
+保存到 `视频提示词.md`。若使用首帧模式，在时长下标明 `- 模式：first_frame` 或 `- 模式：first_last_frame`，正文只保留最后三个字段，动作描述直接称呼人物。
+
+```md
+## MOTION-EP001-001 · 报出余量
+- 时长：3s
+- 输入参考图：图 1 双人构图，图 2 说话人，图 3 听者
+
+### 可复制提示词
+> subject_definitions: <Subject 1> is the speaker from <Picture 2>. <Subject 2> is the listener from <Picture 3>.
+> summary: The speaker glances at a charge indicator and warns the listener.
+> retention_analysis: <Picture 1> sets their positions. Preserve both faces and costumes.
+> detailed_description: [Shot 1] <Subject 1> lifts his eyes, exhales and speaks in Mandarin: <d>[Chinese] 你还有两发。</d> <Subject 2> stays silent with lips closed, loosening his grip.
+> overall_soundscape: A faint ventilation hum and the creak of a glove.
+> non_diegetic_music: N/A
 ```
 
-> **提示词纯净度检查**：可复制正文内绝不夹带本地文件名、目录路径、规则编号或流程备注；单喊两字人名易发音漂移，尽量嵌进短语或备选后期换音。
+可复制正文只写生成所需信息，省去文件路径、规则编号和流程备注。使用参考音频时只借声线，把当前的情绪、混响和环境声写在本镜。
 
 ### 3.3 近景听闻反应四拍公式
 单靠抽象情绪词（“震惊”“心虚”）容易五官乱飞；只列碎动作又软绵无力。按四拍写最稳：
 
 > **① 触发动静**（听到关键词/杯盏落地）→ **② 1 个准确情绪词**（“他瞬间怔住”）→ **③ 2 处当前景别清晰可见的外露破绽**（眼神定死 + 拇指悬停半空 / 嘴角笑意凝固 + 下颌收紧）→ **④ 1.5 秒内落定保持**。
+
+### 3.4 分清固定机位和人物僵硬
+
+- 固定机位也能拍出自然动作。写明人物在回应什么，例如听见声响后抬眼、呼气、松开手指。空镜不需要硬加人物动作。
+- `FROZEN_POSE_PROMPT_RISK` 提醒检查 `standing completely still` 等写法。只给人物加手持晃动仍可能得到一张被放大的静态图。
+- 《最后三发》旧版 D06 居中裁成 9:16 后的画面变化量约为 23，抵消推镜后只剩约 9，重拍后约为 27。用[运动筛查](../scripts/audit_actor_motion.py)定位低变化时段，再看手指、头颈、胸肩是否真实活动。

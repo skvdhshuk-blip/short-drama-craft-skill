@@ -126,21 +126,16 @@ format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709
 
 ---
 
-## 4. 交付前双轨验收清单
+## 4. 交付时看哪些证据
 
-任何版本交付给用户前，必须完成以下四项核验并如实汇报实测数据：
+从本技能目录运行。用实际路径设置 `EP` 和 `MASTER`。如果已用[总检查](../scripts/run_quality_gates.py)验证同一版本，下面的单项命令只用于定位问题。
 
-1. **内置全量交付机检 + 跨镜音画同步一并跑通（`0 FAIL`）**：
-   - 运行本 Skill 自带零外部依赖脚本：
-     `python3 skills/short-drama-craft/scripts/check_delivery_qc.py <mp4> --profile douyin|widescreen --plan vertical_plan.json --max-drift-ms 35`
-   - 自动核验：`faststart`（`moov` 在 `mdat` 前）、分辨率/画幅/时长/体积、`h264/yuv420p`、完整 `bt709/bt709/bt709` 标签、`24fps CFR`（`0 dup / 0 gap`）、响度 `-14 ± 2 LUFS` 与真峰值 `<= -1.0 dBTP`、首帧非纯色、黑帧/冻帧/单帧闪白、静音率/数字静音断档警告。
-2. **跨镜音画同步交叉相关检验（可独立运行）**：
-   - `python3 skills/short-drama-craft/scripts/verify_av_sync.py --plan vertical_plan.json --master <mp4>`（横屏与竖屏各跑一次）；
-   - 确认解码视频帧数与预期总帧数一致、流级 `|A - V| <= 35 ms`，且全部对白镜 `MAX |A_start - V_cut| <= 35 ms`（帧—采样硬锁管线下目标为 **`0.0 ms`**）。
-3. **成片视觉与听觉复核**：
-   - 从**最终生成的 MP4** 抽取本次所有改动镜、新增过渡镜、尾段切镜帧（带每帧 dB 标尺）及全片核心道具镜头的拼接图，肉眼核查构图、人脸、口型、道具比例与字幕安全区；
-   - 对重抽过的对白镜提取 WAV 实听一遍。
-4. **私有对象存储（OSS / S3）分发校验**：
-   - 保持存储桶为 `private`，绝不改为公共读；
-   - 上传后执行对象 `stat`，核对远端 `Content-Length` 与本地字节数完全一致；
-   - 签发限时 `GET` 预签名链接后，使用 **`curl -sS -D - -o /dev/null -r 0-15 "$SIGNED_URL"`** 验证返回 `HTTP/1.1 206 Partial Content` 与正确 `Content-Range`（**不要用 `curl -I`**，`HEAD` 方法在仅签 `GET` 的链接上会返回 `403 Forbidden`）。
+| 证据 | 命令与判读 |
+|---|---|
+| 封装、色彩、帧率、响度、黑场、长静帧和音画 | `python3 scripts/check_delivery_qc.py "$MASTER" --plan "$EP/vertical_plan.json" --strict`。提供计划时已包含跨镜同步检查 |
+| 哪一镜开始漂移 | `python3 scripts/verify_av_sync.py --plan "$EP/vertical_plan.json" --master "$MASTER" --json`。核对解码帧数、流时差、各字幕镜头的偏差和 `unverified`。找不到源音轨时无法验证那一镜 |
+| 人物是否疑似僵硬 | `python3 scripts/audit_actor_motion.py --master "$MASTER" --plan "$EP/vertical_plan.json" --crop-9x16 --sheet motion.jpg --strict`。确认纯物件镜号后可加 `--exclude D02,D15` |
+
+运动筛查按计划切段。总检查对横版固定构图取计划中心附近的 9:16 窗口，横移镜头保留全幅以免人物移出，竖版直接检查原画面。单独运行时去掉 `--crop-9x16` 可对比横版全幅。报告的 `region` 标明测量区域，`actor_nr` 是抵消缩放和平移后的画面变化量。烟雾和闪光也会改变它。检查低值片段的首尾及告警位置，短到无法测量的镜头单独观看。
+
+回看最终 MP4 的改动镜、接缝、尾段和字幕安全区，实听重抽对白。记录版本、镜号和未测项。只有用户要求分发时才上传。私有存储保持私有，核对远端字节数和签名 GET 的分段读取结果，避免把签名链接写进仓库。

@@ -25,6 +25,8 @@ import subprocess as sp
 import sys
 from pathlib import Path
 
+from edit_plan import FPS, PlanError, load_plan
+
 try:
     import numpy as np  # type: ignore
 except Exception:
@@ -256,88 +258,74 @@ def main() -> int:
     ap.add_argument("--json", action="store_true", help="Output structured JSON report.")
     args = ap.parse_args()
 
-    cfg = json.loads(args.plan.read_text(encoding="utf-8"))
+    try:
+        plan = load_plan(args.plan)
+    except PlanError as exc:
+        ap.error(str(exc))
     base_dir = args.base_dir.resolve() if args.base_dir else args.plan.resolve().parent
-    fps = int(cfg.get("fps", 24))
-    clips = cfg.get("clips", [])
-    if not clips:
-        ap.error("Config 'clips' list is empty.")
     if not args.master.is_file():
         ap.error(f"Master file not found: {args.master}")
 
-    specs: list[dict] = []
-    cum_frames = 0
-    for idx, cl in enumerate(clips):
-        cid = str(cl.get("id", f"S{idx + 1:02d}"))
-        t0, t1 = float(cl["in"]), float(cl["out"])
-        n_frames = max(1, int(round((t1 - t0) * fps)))
-        specs.append({
-            "id": cid,
-            "src": resolve_path(cl["file"], base_dir),
-            "t_in": t0,
-            "t_out": t1,
-            "exp_frame": cum_frames,
-            "n_frames": n_frames,
-            "has_cues": bool(cl.get("cues")),
-            "audio_offset_ms": float(cl.get("audio_offset_ms", 0.0)),
-        })
-        cum_frames += n_frames
-    exp_total_frames = cum_frames
-    exp_total_dur = exp_total_frames / float(fps)
+    fps = FPS
+    exp_total_frames = plan.frames
+    exp_total_dur = exp_total_frames / fps
 
     m_audio = load_mono_16k(args.master)
     a_dur = len(m_audio) / float(SR)
-    cuts_map, v_frames = detect_visual_cuts(args.master, [s["exp_frame"] for s in specs])
+    cuts_map, v_frames = detect_visual_cuts(args.master, [cut.start_frame for cut in plan.cuts])
     v_dur = v_frames / float(fps)
     stream_av_ms = (a_dur - v_dur) * 1000.0
-    frame_count_ok = abs(v_frames - exp_total_frames) <= 1
+    frame_count_ok = v_frames == exp_total_frames
     stream_av_ok = abs(stream_av_ms) <= args.max_drift_ms
 
     rows: list[dict] = []
     max_abs_av = 0.0
     failed_clips: list[str] = []
 
-    for sp_item in specs:
-        if sp_item["exp_frame"] == 0 and not args.all_clips:
+    unverified = {}
+    for cut in plan.cuts:
+        if not cut.cues and not args.all_clips:
             continue
-        if not sp_item["has_cues"] and not args.all_clips:
-            continue
-        src = sp_item["src"]
+        cl = cut.clip
+        src = resolve_path(cl["file"], base_dir)
         if not src.is_file() or not has_audio_stream(src):
+            if cut.cues:
+                unverified[cl["id"]] = "Missing source or audio stream"
             continue
         s_audio = load_mono_16k(src)
-        off_s = sp_item["audio_offset_ms"] / 1000.0
-        raw_a_t0 = max(0.0, sp_item["t_in"] - off_s)
-        extra_delay_s = (off_s - sp_item["t_in"]) if (off_s > 0.0 and sp_item["t_in"] < off_s) else 0.0
+        off_s = cl.get("audio_offset_ms", 0.0) / 1000.0
+        raw_a_t0 = max(0.0, cl["in"] - off_s)
+        extra_delay_s = max(0.0, off_s - cl["in"])
         s0 = int(round(raw_a_t0 * SR))
-        dur = sp_item["n_frames"] / float(fps)
-        seg_len = min(int(round(min(2.2, max(0.4, dur - 0.10)) * SR)), len(s_audio) - s0)
-        if seg_len < int(0.35 * SR):
-            continue
-        if not sp_item["has_cues"] and pcm_rms_dbfs(s_audio, s0, s0 + seg_len) <= -45.0:
+        seg_len = min(int(round(min(2.2, max(0.0, cut.duration - extra_delay_s - 0.10)) * SR)), len(s_audio) - s0)
+        if seg_len < int(0.35 * SR) or pcm_rms_dbfs(s_audio, s0, s0 + seg_len) <= -45.0:
+            if cut.cues:
+                unverified[cl["id"]] = "Source too short or quiet for correlation"
             continue
 
         ref = s_audio[s0 : s0 + seg_len]
-        exp_a = sp_item["exp_frame"] / float(fps) + extra_delay_s
+        exp_a = cut.start + extra_delay_s
         lo_s = max(0, int(round((exp_a - args.search_window) * SR)))
         hi_s = min(len(m_audio), int(round((exp_a + args.search_window) * SR)) + seg_len)
         hay = m_audio[lo_s:hi_s]
         if len(hay) <= len(ref):
+            if cut.cues:
+                unverified[cl["id"]] = "Not enough master audio for correlation"
             continue
 
         best_i = correlate_offset_numpy(hay, ref) if np is not None else correlate_offset_stdlib(hay, ref)
         a_start = (lo_s + best_i) / float(SR) - extra_delay_s
-        v_cut_f, cut_diff, weak_cut = cuts_map[sp_item["exp_frame"]]
+        v_cut_f, cut_diff, weak_cut = cuts_map[cut.start_frame]
         v_cut = v_cut_f / float(fps)
         av_ms = (a_start - v_cut) * 1000.0
-        a_exp_ms = (a_start - sp_item["exp_frame"] / float(fps)) * 1000.0
+        a_exp_ms = (a_start - cut.start) * 1000.0
         max_abs_av = max(max_abs_av, abs(av_ms))
         ok_clip = abs(av_ms) <= args.max_drift_ms
         if not ok_clip:
-            failed_clips.append(sp_item["id"])
+            failed_clips.append(cl["id"])
         rows.append({
-            "id": sp_item["id"],
-            "exp_frame": sp_item["exp_frame"],
+            "id": cl["id"],
+            "exp_frame": cut.start_frame,
             "v_cut_frame": v_cut_f,
             "v_cut_s": round(v_cut, 4),
             "a_start_s": round(a_start, 4),
@@ -348,7 +336,7 @@ def main() -> int:
             "ok": ok_clip,
         })
 
-    ok = frame_count_ok and stream_av_ok and not failed_clips
+    ok = frame_count_ok and stream_av_ok and not failed_clips and not unverified
     backend = "numpy-fft" if np is not None else "stdlib-coarse-fine"
     if args.json:
         print(json.dumps({
@@ -364,6 +352,7 @@ def main() -> int:
             "max_abs_av_ms": round(max_abs_av, 2),
             "max_drift_ms": args.max_drift_ms,
             "failed_clips": failed_clips,
+            "unverified": unverified,
             "clips": rows,
         }, ensure_ascii=False, indent=2))
     else:
@@ -372,6 +361,8 @@ def main() -> int:
             f"  Frames: {v_frames} vs expected {exp_total_frames} ({exp_total_dur:.3f}s) | "
             f"Audio: {a_dur:.6f}s | Stream (A-V): {stream_av_ms:+.3f} ms"
         )
+        for cid, reason in unverified.items():
+            print(f"  [UNVERIFIED] {cid}: {reason}. Check source audio and the cut range.")
         for r in rows:
             tag = "OK" if r["ok"] else "FAIL"
             wc = " (weak-cut->exp)" if r["weak_cut"] else ""

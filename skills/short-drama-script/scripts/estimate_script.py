@@ -24,6 +24,8 @@ COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
 EP_HEAD_RE = re.compile(r"^#\s+(EP\d+)\s*(.*)$")
 SCENE_HEAD_RE = re.compile(r"^##\s+(EP\d+-SC\d{3,})\s+(内|外|内外)\s*·\s*([^·]+?)\s*·\s*(.+?)\s*$")
 CAST_LINE_RE = re.compile(r"^(?:人物|角色|出场人物)\s*[：:]\s*(.+)$")
+AMMO_DISPLAY_RE = re.compile(r"^([^：:]*?)剩余(?:电容|子弹|弹药)\s*[：:]\s*(-?\d+)\s*/\s*(\d+)")
+AMMO_LINE_RE = re.compile(r"(?:还有|还剩下?|只剩下?|只有)\s*(\d+|[零一二两三四五六七八九十])\s*发(?=$|[，。！？、…\s,.!?])")
 TAG_RE = re.compile(r"^\[(VO|OS|SFX|画面文字|连续性|转场)\]\s*(.*)$")
 STAGE_NOTE_RE = re.compile(r"^\[[^\]\n]{1,40}\]$")
 SPEAKER_LINE_RE = re.compile(r"^([^：\n:（()）]{1,40}?)(?:[（(]([^）)\n]*)[）)])?\s*([：:])\s*(.+)$")
@@ -113,10 +115,12 @@ def parse_script(
     episode_title = ""
     scenes: list[dict] = []
     seen_scene_ids: set[str] = set()
+    ammo: dict[str, int] = {}
     current_scene: dict | None = None
     findings: list[dict] = []
     tag_counts: Counter[str] = Counter()
     speaker_stats: dict[str, dict[str, int]] = {}
+    dialogue: list[str] = []
 
     total_dialogue_chars_incl = 0
     total_vo_chars_incl = 0
@@ -169,6 +173,17 @@ def parse_script(
     def record_speech(line_no: int, kind: str, speaker: str, utterance: str) -> None:
         nonlocal total_dialogue_chars_incl, total_vo_chars_incl, total_voiced_cjk, total_voiced_words, total_speech_sec
         sc = ensure_scene(line_no)
+        # Only suggest a comparison when the scene has one identified counter.
+        dialogue.append(strip_parens(utterance))
+        claim = AMMO_LINE_RE.search(dialogue[-1])
+        if claim and len(ammo) == 1:
+            token = claim.group(1).replace("两", "二")
+            count = int(token) if token.isdecimal() else "零一二三四五六七八九十".index(token)
+            remaining = next(iter(ammo.values()))
+            if count != remaining:
+                add_finding(findings, "WARN", "REMAINING_COUNT_MISMATCH", line_no,
+                            f"Dialogue says {count} rounds, latest [画面文字] shows {remaining}. "
+                            "Check which weapon is meant and update the display or the spoken count.")
         incl_punct, cjk, words = count_voiced_units(utterance)
         sec = (cjk / cps) + (words / wps)
         total_dialogue_chars_incl += incl_punct
@@ -216,6 +231,7 @@ def parse_script(
 
         if s.startswith("## "):
             flush_action()
+            ammo.clear()
             sm = SCENE_HEAD_RE.match(s)
             if not sm:
                 add_finding(findings, "WARN", "SCENE_HEADING_FORMAT", idx, f"Scene heading does not match '## EPxxx-SCxxx 内|外|内外 · 地点 · 时间': '{s}'")
@@ -232,6 +248,9 @@ def parse_script(
                 scenes.append(current_scene)
             else:
                 sc_id = sm.group(1)
+                if episode_id and not sc_id.startswith(episode_id + "-"):
+                    add_finding(findings, "ERROR", "SCENE_EPISODE_MISMATCH", idx,
+                                f"Use the episode prefix {episode_id} for scene {sc_id}.")
                 if sc_id in seen_scene_ids:
                     add_finding(findings, "ERROR", "DUPLICATE_SCENE_ID", idx, f"Duplicate scene ID: {sc_id}")
                 seen_scene_ids.add(sc_id)
@@ -263,6 +282,14 @@ def parse_script(
                     record_speech(idx, tag, sm_in.group(1).strip(), sm_in.group(4).strip())
                 else:
                     record_speech(idx, tag, f"[{tag}]", body)
+            elif tag == "画面文字" and (display := AMMO_DISPLAY_RE.match(body)):
+                name, left, capacity = display.groups()
+                if not 0 <= int(left) <= int(capacity) or int(capacity) == 0:
+                    add_finding(findings, "ERROR", "COUNTER_RANGE", idx,
+                                "Use 0 <= remaining <= capacity and a positive capacity.")
+                if not name and len(ammo) == 1:
+                    name = next(iter(ammo))
+                ammo[name] = int(left)
             elif tag == "SFX":
                 total_action_sec += 0.6
                 if current_scene is not None:
@@ -302,6 +329,12 @@ def parse_script(
         action_buf.append((idx, s))
 
     flush_action()
+
+    if not action_paragraphs and not speaker_stats and not tag_counts["SFX"]:
+        add_finding(findings, "ERROR", "EMPTY_SCRIPT", 0,
+                    "Add a scene with a playable action, dialogue or sound cue.")
+    if not episode_id:
+        add_finding(findings, "WARN", "EPISODE_HEADING_FORMAT", 1, "Start the shooting script with # EP001 集名.")
 
     vo_share = (total_vo_chars_incl / total_dialogue_chars_incl) if total_dialogue_chars_incl > 0 else 0.0
     if total_dialogue_chars_incl > 0 and vo_share > max_vo_share:
@@ -347,6 +380,7 @@ def parse_script(
         },
         "tags": dict(tag_counts),
         "speakers": speaker_stats,
+        "dialogue": dialogue,
         "findings": findings,
     }
 

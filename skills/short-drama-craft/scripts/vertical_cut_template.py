@@ -31,7 +31,7 @@ Example config (`vertical_plan.json`):
       "id": "D01",
       "file": "videos/shot01.mp4",
       "in": 0.0,
-      "out": 2.5,
+      "out": 3.5,
       "audio_offset_ms": 0.0,
       "cx0": 0.50,
       "cx1": 0.50,
@@ -40,7 +40,7 @@ Example config (`vertical_plan.json`):
       "fade_in": 0.0,
       "fade_out": 0.0,
       "cues": [
-        {"rel_start": 0.4, "rel_end": 2.3, "lines": ["第一行台词", "第二行台词"]}
+        {"rel_start": 2.0, "rel_end": 3.3, "lines": ["第一行台词", "第二行台词"]}
       ]
     }
   ]
@@ -60,8 +60,9 @@ import tempfile
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
+from edit_plan import FPS, MUSIC_TOLERANCE, SAMPLE_RATE as SR, SOURCE_TOLERANCE, PlanError, load_plan
+
 W, H = 1080, 1920
-SR = 48000
 SAFE_CX = 510       # midpoint of Douyin safe horizontal span [60..960]
 SUB_MAX_W = 820     # keeps text strictly inside [100..920]
 SUB_BASELINE_Y = 1430
@@ -110,7 +111,7 @@ def probe_media_info(path: Path) -> tuple[int, int, float, bool, tuple[str, str,
     if vs is None:
         raise ValueError(f"No video stream found in {path}")
     has_audio = any(s.get("codec_type") == "audio" for s in streams)
-    dur_s = info.get("format", {}).get("duration") or vs.get("duration")
+    dur_s = vs.get("duration") or info.get("format", {}).get("duration")
     dur = float(dur_s) if dur_s and dur_s != "N/A" else 0.0
     color = (
         str(vs.get("color_space", "")),
@@ -216,25 +217,24 @@ def main() -> int:
     ap.add_argument("--font", help="Optional custom TrueType font path.")
     args = ap.parse_args()
 
-    cfg = json.loads(args.config.read_text(encoding="utf-8"))
+    try:
+        plan = load_plan(args.config)
+    except PlanError as exc:
+        ap.error(str(exc))
     base_dir = args.base_dir.resolve() if args.base_dir else args.config.resolve().parent
-    fps = int(cfg.get("fps", 24))
-    clips = cfg.get("clips", [])
-    if not clips:
-        raise ValueError("Config 'clips' list is empty; add at least one clip.")
-    music_cfg = cfg.get("music", {})
-    hook_card = cfg.get("hook_card")
+    fps = FPS
+    music_cfg, hook_card = plan.music, plan.hook_card
+    act_spans = plan.act_spans
+    cues = [cue for cut in plan.cuts for cue in cut.cues]
 
-    # Pre-flight validation across all clips and active music tracks before encoding
-    resolved_clips: list[dict] = []
-    pre_spans: dict[str, list[float]] = {}
-    pre_cues: list[tuple[float, float, list[str]]] = []
-    pre_cum_frames = 0
-    for idx, cl in enumerate(clips):
-        cid = cl.get("id", f"S{idx + 1:02d}")
+    # Check all sources before writing anything. The plan already owns cut timing.
+    resolved_clips = []
+    for cut in plan.cuts:
+        cl = cut.clip
+        cid = cl["id"]
         src = resolve_path(cl["file"], base_dir)
         if not src.is_file():
-            raise ValueError(f"Clip {cid} source file not found: {src}")
+            ap.error(f"Clip {cid}: supply the missing source file {src}.")
         src_w, src_h, src_dur, has_audio, (c_space, c_trc, c_prim) = probe_media_info(src)
         if c_trc in ("smpte2084", "arib-std-b67") or c_prim.startswith("bt2020") or c_space.startswith("bt2020"):
             print(
@@ -242,77 +242,30 @@ def main() -> int:
                 "tone-map to SDR BT.709 before mixing with SDR AI clips to avoid washed-out colors.",
                 file=sys.stderr,
             )
-        t0, t1 = float(cl["in"]), float(cl["out"])
-        if t0 < 0 or t0 >= t1:
-            raise ValueError(f"Clip {cid} has invalid range: in={t0}, out={t1}")
-        if src_dur > 0:
-            if t1 > src_dur + 0.08:
-                raise ValueError(f"Clip {cid} out={t1:.3f}s exceeds {src.name} duration ({src_dur:.3f}s)")
-            if t1 > src_dur:
-                clamped_t1 = round(max(t0 + 0.04, src_dur - 0.02), 3)
-                print(f"WARN: Clip {cid} out={t1:.3f}s slightly exceeds {src_dur:.3f}s; clamped to {clamped_t1:.3f}s", file=sys.stderr)
-                t1 = clamped_t1
-        n_frames = max(1, int(round((t1 - t0) * fps)))
-        dur = n_frames / float(fps)
-        s0_idx = int(round(pre_cum_frames * SR / float(fps)))
-        s1_idx = int(round((pre_cum_frames + n_frames) * SR / float(fps)))
-        n_samples = max(1, s1_idx - s0_idx)
-        pre_cursor = pre_cum_frames / float(fps)
-        next_pre_cursor = (pre_cum_frames + n_frames) / float(fps)
-        act_key = str(cl.get("act", "1"))
-        if act_key not in pre_spans:
-            pre_spans[act_key] = [pre_cursor, next_pre_cursor]
-        else:
-            pre_spans[act_key][1] = next_pre_cursor
-
-        valid_cues: list[dict] = []
-        for cue in cl.get("cues", []):
-            lines = [ln for ln in cue.get("lines", []) if str(ln).strip()]
-            if not lines:
-                print(f"WARN: Clip {cid} skipped empty subtitle cue.", file=sys.stderr)
-                continue
+        if src_dur > 0 and (cl["in"] >= src_dur or cl["out"] > src_dur + SOURCE_TOLERANCE):
+            ap.error(f"Clip {cid}: keep in/out within {src.name} ({src_dur:.3f}s).")
+        for _, _, lines in cut.cues:
             for ln in lines:
                 if count_cjk_chars(ln) > 12:
                     print(f"WARN: Clip {cid} subtitle line exceeds 12 CJK chars: {ln}", file=sys.stderr)
-            cs = round(pre_cursor + float(cue["rel_start"]), 3)
-            ce = round(min(next_pre_cursor, pre_cursor + float(cue["rel_end"])), 3)
-            pre_cues.append((cs, ce, lines))
-            valid_cues.append({"rel_start": float(cue["rel_start"]), "rel_end": float(cue["rel_end"]), "lines": lines})
+        resolved_clips.append((cut, src, src_w, src_h, has_audio))
 
-        resolved_clips.append({
-            "raw": cl,
-            "id": cid,
-            "src": src,
-            "src_w": src_w,
-            "src_h": src_h,
-            "has_audio": has_audio,
-            "t0": t0,
-            "t1": t1,
-            "n_frames": n_frames,
-            "n_samples": n_samples,
-            "dur": dur,
-            "audio_offset_ms": float(cl.get("audio_offset_ms", 0.0)),
-            "act_key": act_key,
-            "cues": valid_cues,
-        })
-        pre_cum_frames += n_frames
-
-    if hook_card and pre_cues:
-        hdur = float(hook_card.get("duration", 1.82))
-        if hdur > pre_cues[0][0]:
-            print(f"WARN: hook_card duration ({hdur:.2f}s) overlaps first cue ({pre_cues[0][0]:.2f}s)", file=sys.stderr)
+    if hook_card and cues:
+        hdur = hook_card["duration"]
+        if hdur > cues[0][0]:
+            print(f"WARN: hook_card duration ({hdur:.2f}s) overlaps first cue ({cues[0][0]:.2f}s)", file=sys.stderr)
 
     for act_k, m_spec in sorted(music_cfg.items()):
-        if act_k not in pre_spans:
+        if act_k not in act_spans:
             continue
         m_file = resolve_path(m_spec["file"], base_dir)
         if not m_file.is_file():
-            raise ValueError(f"Music track for act {act_k} not found: {m_file}")
+            ap.error(f"Act {act_k}: supply the missing music file {m_file}.")
         m_dur = probe_audio_duration(m_file)
         m_start = float(m_spec.get("start", 0.0))
-        act_span = pre_spans[act_k][1] - pre_spans[act_k][0]
-        if m_dur > 0 and m_start + act_span > m_dur + 0.05:
-            raise ValueError(
+        act_span = act_spans[act_k][1] - act_spans[act_k][0]
+        if m_dur > 0 and m_start + act_span > m_dur + MUSIC_TOLERANCE:
+            ap.error(
                 f"Music track {m_file.name} for act {act_k} too short: start={m_start:.2f}s + span={act_span:.2f}s > duration={m_dur:.2f}s"
             )
 
@@ -322,29 +275,23 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="vertical_cut_") as td:
         tmp = Path(td)
         seg_files: list[Path] = []
-        cues: list[tuple[float, float, list[str]]] = []
-        act_spans: dict[str, list[float]] = {}
-        cum_frames = 0
 
         print(f"=== 1. Per-shot 9:16 reframing ({W}x{H} @ {fps}fps CFR, frame/sample-locked) ===", flush=True)
-        for idx, rc in enumerate(resolved_clips):
-            cl = rc["raw"]
-            cid = rc["id"]
-            src = rc["src"]
-            src_w, src_h, has_audio = rc["src_w"], rc["src_h"], rc["has_audio"]
-            t0, dur = rc["t0"], rc["dur"]
-            n_frames, n_samples = rc["n_frames"], rc["n_samples"]
-            cursor = cum_frames / float(fps)
-            next_cursor = (cum_frames + n_frames) / float(fps)
-            off_s = rc["audio_offset_ms"] / 1000.0
+        for idx, (cut, src, src_w, src_h, has_audio) in enumerate(resolved_clips):
+            cl = cut.clip
+            cid, t0 = cl["id"], cl["in"]
+            cursor, dur = cut.start, cut.duration
+            n_frames = cut.frames
+            n_samples = n_frames * (SR // FPS)
+            off_s = cl.get("audio_offset_ms", 0.0) / 1000.0
             raw_a_t0 = max(0.0, t0 - off_s)
             extra_delay_ms = int(round((off_s - t0) * 1000.0)) if (off_s > 0 and t0 < off_s) else 0
             min_t0 = min(t0, raw_a_t0)
             pre_ss = max(0.0, min_t0 - 1.0) if min_t0 > 1.5 else 0.0
             v_start = t0 - pre_ss
             a_start = raw_a_t0 - pre_ss
-            cx0, cx1 = float(cl.get("cx0", 0.5)), float(cl.get("cx1", cl.get("cx0", 0.5)))
-            zoom = max(1.0, float(cl.get("zoom", 1.0)))
+            cx0, cx1 = cl["cx0"], cl["cx1"]
+            zoom = cl["zoom"]
 
             # True inscribed 9:16 crop window (supports 16:9, 4:3, 1:1, 9:16, and narrower-than-9:16 sources)
             if src_w * 16 >= src_h * 9:
@@ -371,7 +318,7 @@ def main() -> int:
             afade_out = max(0.02, float(cl.get("audio_fade_out", 0.02)))
             v_trim = f"trim=start={v_start:.6f}:duration={dur + 0.25:.6f},setpts=PTS-STARTPTS,"
             v_lock = f"fps={fps},tpad=stop_mode=clone:stop_duration=0.25,trim=end_frame={n_frames},setpts=N/({fps}*TB),format=yuv420p{fade_tail}"
-            if abs(cx1 - cx0) < 0.05:
+            if not cut.pans:
                 # Lock static / single-subject shots to an even-pixel crop center to eliminate
                 # yuv420p 2px quantization jerks amplified by 2.5x-2.8x upscaling.
                 cx_mid = 0.5 * (cx0 + cx1)
@@ -415,7 +362,7 @@ def main() -> int:
                     f"noise=alls=4:allf=t+u,"
                     f"{v_lock}"
                 )
-            seg_out = tmp / f"{idx:03d}_{cid}.mkv"
+            seg_out = tmp / f"{idx:03d}.mkv"
             input_args = (["-ss", f"{pre_ss:.6f}"] if pre_ss > 0 else []) + ["-i", str(src)]
             if has_audio:
                 delay_part = f"adelay=delays={extra_delay_ms}:all=1," if extra_delay_ms > 0 else ""
@@ -448,20 +395,9 @@ def main() -> int:
             sp.run(seg_cmd, check=True)
             seg_files.append(seg_out)
 
-            act_key = rc["act_key"]
-            if act_key not in act_spans:
-                act_spans[act_key] = [cursor, next_cursor]
-            else:
-                act_spans[act_key][1] = next_cursor
-
-            for cue in rc["cues"]:
-                cs = round(cursor + float(cue["rel_start"]), 3)
-                ce = round(min(next_cursor, cursor + float(cue["rel_end"])), 3)
-                cues.append((cs, ce, list(cue["lines"])))
-
             print(f"  {cid:8s} {dur:5.3f}s ({n_frames:3d}f/{n_samples:6d}s) @ {cursor:6.3f}s (crop={cw}x{ch}, x={x0:.0f}->{x1:.0f}, z={zoom:.2f}, {mode_tag})", flush=True)
-            cum_frames += n_frames
 
+        cum_frames = plan.frames
         cursor = cum_frames / float(fps)
         print(f"=== 2. Concatenating {len(seg_files)} clips ({cum_frames}f = {cursor:.3f}s) ===", flush=True)
         concat_txt = tmp / "concat.txt"
@@ -493,10 +429,10 @@ def main() -> int:
                 )
                 mix_tags.append(tag)
             fc_parts.append(f"{''.join(mix_tags)}amix=inputs={len(mix_tags)}:duration=first:dropout_transition=0:normalize=0[mix]")
-            m_cmd.extend(["-filter_complex", ";".join(fc_parts), "-map", "[mix]", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(mixed_wav)])
+            m_cmd.extend(["-filter_complex", ";".join(fc_parts), "-map", "[mix]", "-ar", str(SR), "-ac", "2", "-c:a", "pcm_s16le", str(mixed_wav)])
             sp.run(m_cmd, check=True)
         else:
-            sp.run(["ffmpeg", "-y", "-v", "error", "-i", str(joined_mkv), "-vn", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(mixed_wav)], check=True)
+            sp.run(["ffmpeg", "-y", "-v", "error", "-i", str(joined_mkv), "-vn", "-ar", str(SR), "-ac", "2", "-c:a", "pcm_s16le", str(mixed_wav)], check=True)
 
         # TP=-1.6 keeps post-AAC true peak safely <= -1.0 dBTP on TikTok/Douyin checks!
         p1 = sp.run(
@@ -522,7 +458,7 @@ def main() -> int:
                 f"measured_LRA={stats['input_lra']}:measured_thresh={stats['input_thresh']}:"
                 f"offset={stats['target_offset']}"
             )
-            sp.run(["ffmpeg", "-y", "-v", "error", "-i", str(mixed_wav), "-af", ln_filter, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(norm_wav)], check=True)
+            sp.run(["ffmpeg", "-y", "-v", "error", "-i", str(mixed_wav), "-af", ln_filter, "-ar", str(SR), "-ac", "2", "-c:a", "pcm_s16le", str(norm_wav)], check=True)
 
         print(f"=== 4. Burning overlays ({len(cues)} vertical cues) & final encode ===", flush=True)
         srt_blocks = [f"{i}\n{fmt_srt(s)} --> {fmt_srt(e)}\n" + "\n".join(lines) + "\n" for i, (s, e, lines) in enumerate(cues, 1)]
@@ -536,7 +472,7 @@ def main() -> int:
         if hook_card:
             hook_png = tmp / "hook.png"
             render_hook_card(hook_card, hook_png, args.font)
-            hdur = float(hook_card.get("duration", 1.82))
+            hdur = hook_card["duration"]
             hfade = float(hook_card.get("fade_start", max(0.0, hdur - 0.38)))
             cmd.extend(["-loop", "1", "-t", f"{hdur:.3f}", "-i", str(hook_png)])
             filters.append(f"[{next_in}:v]format=rgba,fade=t=out:st={hfade:.3f}:d={max(0.05, hdur - hfade):.3f}:alpha=1[hfade]")
@@ -568,7 +504,7 @@ def main() -> int:
             "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
             "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
             "-movflags", "+faststart",
-            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+            "-c:a", "aac", "-b:a", "192k", "-ar", str(SR), "-ac", "2",
             str(tmp_mp4),
         ])
         sp.run(cmd, check=True)

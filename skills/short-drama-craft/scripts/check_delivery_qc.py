@@ -404,7 +404,9 @@ def main() -> int:
                 "PASS" if sdata.get("ok") else "FAIL",
                 "av_sync",
                 val,
-                f"expected <= {args.max_drift_ms:.1f} ms across all {len(sdata.get('clips', []))} speaking cuts",
+                f"limit {args.max_drift_ms:.1f} ms, measured {len(sdata['clips'])} cuts"
+                + (f", failed {sdata['failed_clips']}" if sdata['failed_clips'] else "")
+                + (f", unverified {sdata['unverified']}" if sdata.get("unverified") else ""),
             )
         else:
             record("FAIL", "av_sync", "error", sp_res.stderr.strip()[-200:] or "verify_av_sync.py failed")

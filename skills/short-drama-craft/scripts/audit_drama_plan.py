@@ -15,8 +15,9 @@ import argparse
 import json
 import re
 import subprocess as sp
-import sys
 from pathlib import Path
+
+from edit_plan import MUSIC_TOLERANCE, PAN_THRESHOLD, SOURCE_TOLERANCE, PlanError, load_plan
 
 LONG_PROP_RE = re.compile(
     r"\b(?:bow|war\s+bow|longbow|recurve\s+bow|spear|halberd|lance|staff(?!\s+(?:id\b|badge\b|card\b|lanyard\b|member\b))|pike)\b|战弓|硬弓|强弓|长弓|角弓|长枪|长矛|长戟",
@@ -59,7 +60,8 @@ RIGID_PROP_RE = re.compile(
     re.I,
 )
 
-DURATION_LINE_RE = re.compile(r"(?:-\s*时长：\s*|duration:\s*)(\d+)\s*s\b", re.I)
+DURATION_LINE_RE = re.compile(r"^(?:-[ \t]*)?(?:时长：|duration:)[ \t]*(\d+(?:\.\d+)?)[ \t]*s\b", re.I | re.M)
+FRAME_MODE_RE = re.compile(r"^-[ \t]*(?:模式：|mode:)[ \t]*first_(?:last_)?frame\b", re.I | re.M)
 DIALOGUE_TAG_RE = re.compile(r"<d>(.*?)</d>", re.S)
 LAUGH_MOD_RE = re.compile(r"\b(?:chuckl\w*|laugh\w*|giggl\w*)\b", re.I)
 
@@ -82,6 +84,29 @@ DRY_DECK_LOCK_RE = re.compile(
     re.I,
 )
 
+NO_PEOPLE_RE = re.compile(r"\b(?:zero|no)\s+people\b|无人|空镜", re.I)
+FROZEN_POSE_RE = re.compile(
+    r"\bstanding\s+completely\s+(?:still|stationary)\b|\bstationary\s+\d+\s*mm\b|\bstays?\s+anchored\b|\bclosing\s+(?:gently\s+)?into\s+(?:a\s+quiet\s+\w+\s+)?stillness\b",
+    re.I,
+)
+NEG_TEXT_STAMP_RE = re.compile(
+    r'\bZERO\s+(?:printed\s+)?(?:text|letters|lettering|words)\b|\b(?:ZERO|NO)\s+["\'][A-Za-z0-9_-]{2,}["\']\s+label\b',
+    re.I,
+)
+PREPAINTED_BEAM_RE = re.compile(
+    r"\bfiring\s+(?:one\s+|a\s+)?blazing\b[^.\n]{0,60}\b(?:railgun|laser|beam|bolt)\b|\bblazing\s+[\w-]+\s+(?:beam|bolt)\s+slams\b",
+    re.I,
+)
+
+PROMPT_REQUIRED_FIELDS = (
+    "subject_definitions:",
+    "summary:",
+    "retention_analysis:",
+    "detailed_description:",
+    "overall_soundscape:",
+    "non_diegetic_music:",
+)
+
 ORPHAN_LEAD_RE = re.compile(r"^[—\-，。！？、；：,\.!?;:]")
 CALLBACK_PATTERNS = [
     (re.compile(r"^赏\s*[？?]"), ("赏",), "Callback question '赏？' lacks prior '赏' setup in earlier cues."),
@@ -95,15 +120,17 @@ def count_cjk(text: str) -> int:
     return sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
 
 
-def probe_duration(path: Path) -> float | None:
+def probe_duration(path: Path, stream: str = "v:0") -> float | None:
     try:
-        out = sp.check_output(
-            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", str(path)],
-            text=True,
-            stderr=sp.DEVNULL,
-        ).strip()
-        return float(out) if out and out != "N/A" else None
-    except Exception:
+        report = json.loads(sp.check_output(
+            ["ffprobe", "-v", "error", "-select_streams", stream, "-show_entries",
+             "stream=index,duration:format=duration", "-of", "json", str(path)],
+            text=True, stderr=sp.DEVNULL,
+        ))
+        if not report.get("streams"):
+            return None
+        return float(report["streams"][0].get("duration") or report.get("format", {}).get("duration"))
+    except (OSError, sp.CalledProcessError, TypeError, ValueError):
         return None
 
 
@@ -111,17 +138,56 @@ def add_finding(findings: list[dict], severity: str, code: str, target: str, mes
     findings.append({"severity": severity, "code": code, "target": target, "message": message})
 
 
-def audit_prompts_file(path: Path, findings: list[dict]) -> int:
-    text = path.read_text(encoding="utf-8")
-    sections = re.split(r"(?=^## )", text, flags=re.M)
+def spoken_text(text: str) -> str:
+    # Ignore speaker labels, language tags, whitespace and punctuation.
+    text = re.sub(r"【[^】]+】|\[[A-Za-z-]+\]", "", text)
+    return "".join(ch for ch in text.casefold() if ch.isalnum())
+
+
+def audit_prompts_file(path: Path, findings: list[dict], units: dict[str, list[str]]) -> int:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        add_finding(findings, "ERROR", "PROMPT_READ", path.name, f"Check file and UTF-8 encoding: {exc}")
+        return 0
     checked = 0
-    for sec in sections:
-        first_line = sec.splitlines()[0].strip() if sec.splitlines() else ""
-        m = re.match(r"^##\s+((?:SHOT|MOTION|GROUP)-[A-Za-z0-9_-]+)", first_line)
+    for sec in re.split(r"(?=^##[ \t])", text, flags=re.M):
+        m = re.match(r"^##[ \t]+((?:SHOT|MOTION|GROUP)-[A-Za-z0-9_-]+)(?=\s|$)", sec)
         if not m:
             continue
         uid = m.group(1)
         checked += 1
+        if uid in units:
+            add_finding(findings, "ERROR", "DUPLICATE_PROMPT_ID", uid, "Give each prompt a unique unit ID.")
+            continue
+
+        is_still = uid.startswith("SHOT-")
+        dur_m = DURATION_LINE_RE.search(sec)
+        dialogues = list(DIALOGUE_TAG_RE.finditer(sec))
+        units[uid] = [] if is_still else [spoken_text(d.group(1)) for d in dialogues]
+        if is_still:
+            if not re.search(r"^>[ \t]*\S", sec, re.M):
+                add_finding(findings, "ERROR", "PROMPT_CONTRACT_MISSING", uid, "Add a non-empty > first-frame prompt.")
+        else:
+            frame_mode = FRAME_MODE_RE.search(sec)
+            fields = PROMPT_REQUIRED_FIELDS[-3:] if frame_mode else PROMPT_REQUIRED_FIELDS
+            if frame_mode:
+                audio = re.findall(r"^-[ \t]*(?:参考音频：|reference_audio:)(.*)$", sec, re.M)
+                if any(a.strip().casefold() not in ("", "无", "n/a", "none") for a in audio):
+                    add_finding(findings, "ERROR", "PROMPT_MODE_CONFLICT", uid,
+                                "Remove reference audio in first-frame mode or use the six-field full-reference template.")
+            missing = []
+            for field in fields:
+                values = re.findall(rf"^>[ \t]*{field}(.*)$", sec, re.M)
+                if len(values) != 1 or not values[0].strip():
+                    missing.append(field)
+            if not dur_m or float(dur_m.group(1)) <= 0:
+                missing.append("时长 (> 0s)")
+            if not re.search(r"^-[ \t]*输入参考图：[ \t]*\S", sec, re.M):
+                missing.append("输入参考图")
+            if missing:
+                add_finding(findings, "ERROR", "PROMPT_CONTRACT_MISSING", uid,
+                            "Provide one non-empty value per field: " + ", ".join(missing))
 
         # 1. Toy-weapon risk: long prop + close-up without off-frame/edge-bleed constraint
         if LONG_PROP_RE.search(sec) and CLOSEUP_RE.search(sec) and not EDGE_BLEED_RE.search(sec):
@@ -164,25 +230,17 @@ def audit_prompts_file(path: Path, findings: list[dict]) -> int:
             )
 
         # 5. Excessive same_pass Mandarin speech rate / chuckle modifier before <d>
-        dur_m = DURATION_LINE_RE.search(sec)
-        dlg_m = DIALOGUE_TAG_RE.search(sec)
-        if dur_m and dlg_m:
-            dur = int(dur_m.group(1))
-            spoken = dlg_m.group(1)
-            cjk = count_cjk(spoken)
-            if dur > 0 and cjk > 0:
-                rate = cjk / dur
-                pre_dlg = sec[: dlg_m.start()]
-                has_laugh = bool(LAUGH_MOD_RE.search(pre_dlg))
-                if rate > 7.25 or (rate > 6.5 and has_laugh):
-                    laugh_note = " with laugh/chuckle modifier before <d>" if has_laugh else ""
-                    add_finding(
-                        findings,
-                        "WARN",
-                        "DIALOGUE_SPEECH_RATE",
-                        uid,
-                        f"Dense dialogue ({cjk} CJK chars in {dur}s = {rate:.2f} chars/s{laugh_note}) risks fluent pseudo-phonetic gibberish in same_pass audio; tighten to <= 6.2 chars/s, remove laugh modifiers before <d>, and audition full-film WAV.",
-                    )
+        if dur_m and dialogues:
+            dur = float(dur_m.group(1))
+            cjk = sum(count_cjk(d.group(1)) for d in dialogues)
+            rate = cjk / dur if dur else 0.0
+            has_laugh = bool(LAUGH_MOD_RE.search(sec[:dialogues[0].start()]))
+            if rate > 7.25 or (rate > 6.5 and has_laugh):
+                add_finding(
+                    findings, "WARN", "DIALOGUE_SPEECH_RATE", uid,
+                    f"{cjk} CJK chars in {dur:g}s ({rate:.2f}/s). Split the line or extend the shot "
+                    "to reach <= 6.2 chars/s and remove prespeech laugh instructions.",
+                )
 
         # 6. Double-hinged gate closing + bolt hallucination risk
         if GATE_RE.search(sec) and GATE_CLOSE_RE.search(sec) and GATE_BOLT_RE.search(sec) and not GATE_SAFE_RE.search(sec):
@@ -203,66 +261,99 @@ def audit_prompts_file(path: Path, findings: list[dict]) -> int:
                 uid,
                 "Aerial/overhead pool shot with chairs/tables lacks an explicit dry-deck / not-in-water partition (risks placing furniture and people inside the pool water).",
             )
+
+        # 8. Freeze words causing breathless wax-statue / Ken-Burns performances
+        if uid.startswith(("MOTION-", "GROUP-")) and not NO_PEOPLE_RE.search(sec) and FROZEN_POSE_RE.search(sec):
+            add_finding(
+                findings,
+                "WARN",
+                "FROZEN_POSE_PROMPT_RISK",
+                uid,
+                "Prompt uses freeze wording (e.g. 'Stationary 50mm', 'standing completely still', 'stays anchored', 'closing into stillness'); replace with handheld breathing sway, blinking, and active posture/limb motion.",
+            )
+
+        # 9. Negative printed-text phrasing causing image models to stamp "ZERO"
+        if uid.startswith("SHOT-") and NEG_TEXT_STAMP_RE.search(sec):
+            add_finding(
+                findings,
+                "WARN",
+                "NEGATIVE_TEXT_STAMP_RISK",
+                uid,
+                "Negative phrasing like 'ZERO printed text' or 'ZERO \"LABEL\"' can make image models stamp 'ZERO' onto props; describe plain smooth blank unlabelled surfaces positively instead.",
+            )
+
+        # 10. Pre-painted laser/railgun beam in t=0 keyframe triggering I2V rapid-fire loops
+        if uid.startswith("SHOT-") and PREPAINTED_BEAM_RE.search(sec):
+            add_finding(
+                findings,
+                "WARN",
+                "PREPAINTED_BEAM_RAPIDFIRE_RISK",
+                uid,
+                "Keyframes depicting an active mid-shot beam/bolt at t=0 cause I2V models to loop 5-10 rapid-fire bursts; keep single-shot weapon keyframes un-fired and trigger the shot once in the video prompt.",
+            )
+    if not checked:
+        add_finding(findings, "ERROR", "EMPTY_PROMPTS", path.name,
+                    "Add a Markdown unit headed ## SHOT-..., ## MOTION-... or ## GROUP-....")
     return checked
 
 
-def audit_vertical_plan(plan_path: Path, base_dir: Path | None, skip_media: bool, findings: list[dict]) -> int:
-    cfg = json.loads(plan_path.read_text(encoding="utf-8"))
+def audit_vertical_plan(plan_path: Path, base_dir: Path | None, skip_media: bool,
+                        findings: list[dict], units: dict[str, list[str]]) -> tuple[int, int, list[str]]:
+    try:
+        plan = load_plan(plan_path)
+    except PlanError as exc:
+        add_finding(findings, "ERROR", exc.code, exc.target, exc.message)
+        return 0, 0, []
+    captions_checked = 0
+    unmatched_captions = []
     root = base_dir.resolve() if base_dir else plan_path.resolve().parent
-    fps = int(cfg.get("fps", 24))
-    clips = cfg.get("clips", [])
-    music_cfg = cfg.get("music", {})
-    hook_card = cfg.get("hook_card")
-
-    if not clips:
-        add_finding(findings, "ERROR", "EMPTY_CLIPS", str(plan_path.name), "Plan contains no clips.")
-        return 0
-
-    act_spans: dict[str, list[float]] = {}
+    act_spans = plan.act_spans
+    hook_card = plan.hook_card
     all_cues: list[tuple[float, float, list[str], str]] = []
-    cum_frames = 0
     prev_file: str | None = None
     prev_zoom = 1.0
 
-    for idx, cl in enumerate(clips):
-        cid = cl.get("id", f"S{idx + 1:02d}")
-        t0, t1 = float(cl.get("in", 0.0)), float(cl.get("out", 0.0))
-        if t0 < 0 or t0 >= t1:
-            add_finding(findings, "ERROR", "CLIP_TIME_RANGE", cid, f"Invalid clip time range: in={t0}, out={t1}.")
-            continue
-        n_frames = max(1, int(round((t1 - t0) * fps)))
-        dur = n_frames / float(fps)
-        cursor = cum_frames / float(fps)
-        next_cursor = (cum_frames + n_frames) / float(fps)
-
-        rel_file = str(cl.get("file", ""))
-        src = Path(rel_file)
-        if not src.is_absolute():
-            src = (root / src).resolve()
+    for cut in plan.cuts:
+        cl = cut.clip
+        cid, rel_file, t1 = cl["id"], cl["file"], cl["out"]
+        src = (root / rel_file).resolve()
+        # One source can supply several trimmed cuts. Compare only the surviving words.
+        captions = spoken_text("".join("".join(lines) for _, _, lines in cut.cues))
+        if count_cjk(captions):
+            unit = Path(rel_file).stem
+            dialogue = "".join(units.get(unit, []))
+            if not count_cjk(dialogue):
+                unmatched_captions.append(cid)
+            else:
+                captions_checked += 1
+                if captions not in dialogue:
+                    add_finding(findings, "WARN", "DIALOGUE_TEXT_MISMATCH", cid,
+                                f"Check subtitles against {unit} <d> and the source audio. "
+                                "Fix the earliest changed line or confirm an intentional adaptation.")
         if not skip_media:
             if not src.is_file():
                 add_finding(findings, "ERROR", "CLIP_MISSING", cid, f"Clip file not found: {rel_file}")
             else:
                 src_dur = probe_duration(src)
-                if src_dur is not None and t1 > src_dur + 0.08:
+                if src_dur is None:
+                    add_finding(findings, "ERROR", "CLIP_PROBE", cid, f"Check ffprobe and the video stream of {src.name}.")
+                elif cl["in"] >= src_dur or t1 > src_dur + SOURCE_TOLERANCE:
                     add_finding(
                         findings,
                         "ERROR",
                         "CLIP_OVERRUN",
                         cid,
-                        f"out={t1:.3f}s exceeds source duration {src_dur:.3f}s ({src.name}).",
+                        f"Keep in/out within {src.name} ({src_dur:.3f}s), got {cl['in']:.3f}..{t1:.3f}s.",
                     )
 
-        zoom = max(1.0, float(cl.get("zoom", 1.0)))
-        cx0 = float(cl.get("cx0", 0.5))
-        cx1 = float(cl.get("cx1", cx0))
-        if 0.001 < abs(cx1 - cx0) < 0.05:
+        zoom, cx0, cx1 = cl["zoom"], cl["cx0"], cl["cx1"]
+        if not cut.pans and abs(cx1 - cx0) > 0.001:
             add_finding(
                 findings,
                 "WARN",
                 "MICRO_PAN_JITTER_RISK",
                 cid,
-                f"Micro-pan ({cx0:.3f}->{cx1:.3f}, delta={abs(cx1 - cx0):.3f}) risks yuv420p quantization jitter or residual drift; lock cx0==cx1 for single-subject shots or use >= 0.05 for motivated pans.",
+                f"Micro-pan ({cx0:.3f}->{cx1:.3f}, delta={abs(cx1 - cx0):.3f}) risks yuv420p quantization jitter or residual drift; lock cx0==cx1 for single-subject shots or use >= {PAN_THRESHOLD} for motivated pans.",
             )
         if prev_file is not None and str(src) == prev_file:
             ratio = max(zoom, prev_zoom) / min(zoom, prev_zoom)
@@ -277,20 +368,8 @@ def audit_vertical_plan(plan_path: Path, base_dir: Path | None, skip_media: bool
         prev_file = str(src)
         prev_zoom = zoom
 
-        act_key = str(cl.get("act", "1"))
-        if act_key not in act_spans:
-            act_spans[act_key] = [cursor, next_cursor]
-        else:
-            act_spans[act_key][1] = next_cursor
-
-        for cue in cl.get("cues", []):
-            lines = [str(ln) for ln in cue.get("lines", []) if str(ln).strip()]
-            cs = round(cursor + float(cue.get("rel_start", 0.0)), 3)
-            ce = round(min(next_cursor, cursor + float(cue.get("rel_end", 0.0))), 3)
+        for cs, ce, lines in cut.cues:
             cdur = ce - cs
-            if not lines:
-                add_finding(findings, "WARN", "SUBTITLE_FORMAT", cid, f"Empty subtitle cue at {cs:.2f}s.")
-                continue
             if len(lines) > 2:
                 add_finding(findings, "WARN", "SUBTITLE_FORMAT", cid, f"Cue at {cs:.2f}s has {len(lines)} lines (> 2).")
             if cdur < 0.50:
@@ -303,10 +382,8 @@ def audit_vertical_plan(plan_path: Path, base_dir: Path | None, skip_media: bool
                     add_finding(findings, "WARN", "SUBTITLE_FORMAT", cid, f"Line starts with orphan dash/punctuation: '{ln}'")
             all_cues.append((cs, ce, lines, cid))
 
-        cum_frames += n_frames
-
     # Check music overrun
-    for act_k, m_spec in sorted(music_cfg.items()):
+    for act_k, m_spec in sorted(plan.music.items()):
         if act_k not in act_spans:
             continue
         m_path = Path(str(m_spec.get("file", "")))
@@ -316,10 +393,12 @@ def audit_vertical_plan(plan_path: Path, base_dir: Path | None, skip_media: bool
             if not m_path.is_file():
                 add_finding(findings, "ERROR", "MUSIC_MISSING", f"act:{act_k}", f"Music track not found: {m_spec.get('file')}")
             else:
-                m_dur = probe_duration(m_path)
+                m_dur = probe_duration(m_path, "a:0")
                 m_start = float(m_spec.get("start", 0.0))
                 act_span = act_spans[act_k][1] - act_spans[act_k][0]
-                if m_dur is not None and m_start + act_span > m_dur + 0.05:
+                if m_dur is None:
+                    add_finding(findings, "ERROR", "MUSIC_PROBE", f"act:{act_k}", f"Check ffprobe and the audio stream of {m_path.name}.")
+                elif m_start + act_span > m_dur + MUSIC_TOLERANCE:
                     add_finding(
                         findings,
                         "ERROR",
@@ -330,7 +409,7 @@ def audit_vertical_plan(plan_path: Path, base_dir: Path | None, skip_media: bool
 
     # Check hook_card overlap with first cue
     if hook_card and all_cues:
-        hdur = float(hook_card.get("duration", 1.82))
+        hdur = hook_card["duration"]
         first_cs = all_cues[0][0]
         if hdur > first_cs:
             add_finding(
@@ -354,7 +433,7 @@ def audit_vertical_plan(plan_path: Path, base_dir: Path | None, skip_media: bool
                     add_finding(findings, "WARN", "CALLBACK_DEPENDENCY", cid, f"[{cs:.2f}s] {msg} Text: '{joined}'")
         prior_texts.append(joined)
 
-    return len(clips)
+    return len(plan.cuts), captions_checked, unmatched_captions
 
 
 def main() -> int:
@@ -371,12 +450,16 @@ def main() -> int:
         ap.error("Provide at least one of --prompts or --plan.")
 
     findings: list[dict] = []
+    units: dict[str, list[str]] = {}
     prompt_count = 0
-    clip_count = 0
+    clip_count = captions_checked = 0
+    unmatched_captions = []
     for p in args.prompts:
-        prompt_count += audit_prompts_file(p, findings)
+        prompt_count += audit_prompts_file(p, findings, units)
     if args.plan:
-        clip_count = audit_vertical_plan(args.plan, args.base_dir, args.skip_media, findings)
+        clip_count, captions_checked, unmatched_captions = audit_vertical_plan(
+            args.plan, args.base_dir, args.skip_media, findings, units
+        )
 
     errors = sum(1 for f in findings if f["severity"] == "ERROR")
     warns = sum(1 for f in findings if f["severity"] == "WARN")
@@ -386,13 +469,18 @@ def main() -> int:
         print(json.dumps({
             "ok": ok,
             "prompts_checked": prompt_count,
+            "dialogue": {uid: text for uid, text in units.items() if text},
             "clips_checked": clip_count,
+            "caption_cuts_checked": captions_checked,
+            "unmatched_captions": unmatched_captions,
             "errors": errors,
             "warnings": warns,
             "findings": findings,
         }, ensure_ascii=False, indent=2))
     else:
         print(f"AUDITED: prompts={prompt_count} clips={clip_count} | errors={errors} warnings={warns}")
+        if unmatched_captions:
+            print(f"  [SKIP] No matching Chinese <d> for captions: {', '.join(unmatched_captions)}")
         for f in findings:
             print(f"  [{f['severity']}] {f['code']} ({f['target']}): {f['message']}")
     return 0 if ok else 1
