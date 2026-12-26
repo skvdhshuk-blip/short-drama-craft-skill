@@ -1,8 +1,13 @@
-# short-drama-craft
+# short-drama-craft-skill（AI 真人短剧全链路双技能套装）
 
-AI 真人短剧制作与抖音/竖屏精华剪辑实战技能包（Agent Skill）。
+本仓库提供一套**100% 独立闭环、零外部 Skill 依赖**的 AI 真人短剧全流程双技能包（`npx skills add` 一次安装全部两个技能）：
 
-本仓库基于三部跨题材真人短剧的实战打磨——**《兴教门之变》**（后唐洛阳 · 10 分钟后期配音翻车复盘 → 3 分钟原生音画同出 + 抖音 9:16 精华版 v1–v8）、**《明光殿伏刀》**（北魏洛阳 · v1–v6 建筑/器物考据、定制纯器乐余弦闪避混音与双层光流去抖）与**《泳池边的收购案》**（现代热带黑色幽默商战 · v1–v5 真人原照去 UI 锁脸、多机位坐姿空间母版、1D 直轨推拉门、切出大景与实时航拍画中画全员在场锁、字速盲听门禁，以及 24 镜帧—采样硬锁将后半段 `-281.7 ms` 累积音画漂移清零至 `0.0 ms`）——沉淀为一个**100% 独立闭环、零外部 Skill 依赖**的标准 Agent Skill（Claude Code / Codex / Antigravity / OpenClaw 等开箱即用，内含 5 份实战参考指南与 7 个纯标准库/`ffmpeg` 工具脚本，覆盖从剧作对白、首帧五步法、提示词体检、光流去抖到一键全量交付质检）。
+| 技能 | 定位 | 核心产出 |
+|---|---|---|
+| **`short-drama-script`** | **编剧与可拍性前置** | 一句话故事核、单集五拍弧线 / 多集 `episode-map.jsonl`、去 AI 味标准 `剧本.md`、`estimate_script.py` 估时与单句 `<=44` 字预检 |
+| **`short-drama-craft`** | **制作工艺与双端母带交付** | 三级定妆板、防穿帮提示词、音画同出、光流去抖、帧—采样硬锁 `16:9` / `9:16` 母带与 `check_delivery_qc.py` 一键质检 |
+
+本套规则基于三部跨题材真人短剧的实战打磨——**《兴教门之变》**（后唐洛阳 · 10 分钟后期配音翻车复盘 → 3 分钟原生音画同出 + 抖音 9:16 精华版 v1–v8）、**《明光殿伏刀》**（北魏洛阳 · v1–v6 建筑/器物考据、定制纯器乐余弦闪避混音与双层光流去抖）与**《泳池边的收购案》**（现代热带黑色幽默商战 · v1–v5 真人原照去 UI 锁脸、多机位坐姿空间母版、1D 直轨推拉门、切出大景与实时航拍画中画全员在场锁、字速盲听门禁，以及 24 镜帧—采样硬锁将后半段 `-281.7 ms` 累积音画漂移清零至 `0.0 ms`）——可直接给 AI Agent（Claude Code / Codex / Antigravity / OpenClaw 等）加载执行。
 
 ## 三片成片总览（同一套 Skill · 横跨古装战争、宫廷权谋与真人原照现代喜剧）
 
@@ -97,10 +102,10 @@ npx skills add skvdhshuk-blip/short-drama-craft-skill
 
 ```bash
 git clone https://github.com/skvdhshuk-blip/short-drama-craft-skill.git
-# 按所用客户端复制到对应目录之一：
-cp -R short-drama-craft-skill/skills/short-drama-craft ~/.gemini/config/skills/
+# 一次复制编剧 + 制作交付全部两个技能：
+cp -R short-drama-craft-skill/skills/* ~/.gemini/config/skills/
 # 或 Claude Code / 项目级目录：
-cp -R short-drama-craft-skill/skills/short-drama-craft ~/.claude/skills/
+cp -R short-drama-craft-skill/skills/* ~/.claude/skills/
 # 或 .agents/skills/
 ```
 
@@ -129,6 +134,14 @@ short-drama-craft-skill/
 │   ├── crop-9x16-pan-precheck.jpg
 │   └── narrative-transition-funnel.jpg
 └── skills/
+    ├── short-drama-script/
+    │   ├── SKILL.md                                 # 编剧、改编、去 AI 味润色与 AI 可拍性门禁（纯文本）
+    │   ├── references/
+    │   │   ├── story-engine-and-episode-arc.md      # 一句话故事核、六支点、两难/巧合、微短剧五拍弧线与分集状态账
+    │   │   ├── dialogue-adaptation-and-polish.md    # 对白博弈、潜台词、暗梗留白、外语语序、改编与去 AI 味清单
+    │   │   └── screenplay-format-and-examples.md    # 标准 剧本.md 语法、六种制作标记、无损整理与完整范例
+    │   └── scripts/
+    │       └── estimate_script.py                   # 纯标准库内存估时、VO 占比统计与单句 >44 字超载/心理词预警
     └── short-drama-craft/
         ├── SKILL.md                                 # 场景化执行手册与六道强制门禁（纯文本，适合 Agent 加载）
         ├── references/
@@ -152,6 +165,10 @@ short-drama-craft-skill/
 依赖：Python 3.10+、`ffmpeg` / `ffprobe`、`Pillow`。
 
 ```bash
+# 0. 剧本阶段内存估时、VO 占比统计与单句 >44 字（same_pass 7s 字速红线）预警
+python3 skills/short-drama-script/scripts/estimate_script.py \
+  剧本.md --target-seconds 150
+
 # 1. 检测对白起止时间与多镜合生视频的精确切点（兼容无音轨静音镜头）
 python3 skills/short-drama-craft/scripts/speech_envelope.py clip.mp4 --scene-cuts
 
