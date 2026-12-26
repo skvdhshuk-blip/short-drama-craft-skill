@@ -69,7 +69,7 @@
 ## 3. 多镜零漂移拼接、FFmpeg 9.x 兼容与双遍 EBU R128 音频母带
 
 ### 3.1 多镜拼接“帧—采样硬锁”：根治后半段累积音画不同步（实测 `-281.7 ms → 0.0 ms`）
-在 24 镜全片交付中曾出现“前 2 镜完全同步、中段微偏、尾镜明显音早于画”的隐蔽 bug——**而 `ffmpeg-skill check.py` 依然报告 `0 FAIL`、`0 missing frames`、`constant 24fps`**：
+在 24 镜全片交付中曾出现“前 2 镜完全同步、中段微偏、尾镜明显音早于画”的隐蔽 bug——**而常规容器/响度质检依然报告 `0 FAIL`、`0 missing frames`、`constant 24fps`**：
 
 - **先排原片再查剪辑**：按 `1/24s`（`41.7 ms`）逐帧抽图并叠标每帧音频 RMS dB，确认原片本身是否为 0 帧原生对齐（例如闭唇 `-75 dB` → 启唇 `-11 dB`）。原片同步时**绝不要盲目重抽烧积分**。
 - **真实根因**：剪辑表中的小数时长（`2.55s`、`6.52s`、`6.30s`、`7.22s` 等）不是 `1/24 s` 的整数倍；经 `.mp4` 中间段 + `fps=24` 切片时，每段视频被向上取整补帧（24 段累计多出 `~8` 帧），而 `pcm_s16le` 音频严格保持小数时长，导致拼接后 `D02: +8 ms → D07: -60 ms → D16: -185 ms → D24: -281.7 ms`（**提前约 6.8 帧**）。
@@ -105,7 +105,7 @@
 
 ### 3.5 推荐成片封装参数（含完整 BT.709 VUI 标签与静音兜底）
 ```text
-# 最终滤镜链末尾显式写入完整 BT.709 色域/传输/矩阵元数据（避免部分播放器与 check.py 报 untagged）
+# 最终滤镜链末尾显式写入完整 BT.709 色域/传输/矩阵元数据（避免部分播放器与质检脚本报 untagged）
 format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709
 
 -r 24 -fps_mode cfr
@@ -118,18 +118,24 @@ format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709
 - **无音轨 B-roll 兜底**：若混剪中包含不含音轨的静音空镜，切片阶段必须用 `lavfi anullsrc=r=48000:cl=stereo` 补齐静音轨后再 `concat`，避免音画失步或 `amix` 崩溃。
 - **全静音母带兜底**：若整条混音实测响度 `<= -70 LUFS`（`loudnorm` 首遍输出 `-inf`），自动跳过第二遍 `loudnorm` 并直接透传 PCM 音频，避免 FFmpeg 报参数错误退出。
 
+### 3.6 外部实拍/手机素材混剪防坑（HDR / BT.601 / VFR）
+当短剧混入手机实拍空镜、录屏或历史素材时，极易触发以下三类“看起来能播、其实已毁片”的暗坑：
+- **HDR / BT.2020 直接打 BT.709 标签**：iPhone 拍的 HLG / PQ / Dolby Vision 或 `BT.2020 SDR` 素材若不经色调映射（tone-map）直接走 8-bit SDR H.264 路径，颜色会整体发灰褪色；`vertical_cut_template.py` 检测到 `smpte2084` / `arib-std-b67` / `bt2020*` 会主动打印警告，必须先转 SDR `BT.709` 再入剪辑表。
+- **BT.601 矩阵误标 BT.709**：部分老旧素材/截图或 RGB 图片默认用 `BT.601` 系数编码，只改标签不转矩阵会让红色与肤色偏移；`vertical_cut_template.py` 已在 `scale` 末尾显式加上 `:out_color_matrix=bt709` 做真实矩阵转换。
+- **VFR 与非关键帧 `-c copy` 粗剪**：手机录屏常为可变帧率（VFR），且 `-c copy` 切在非关键帧会导致片头冻帧或 `av_start_skew`（声音先出几秒无画面）；混剪前统一经 `.mkv` 精确重编码锁成 `24fps CFR` 帧—采样硬锁中间段。
+
 ---
 
 ## 4. 交付前双轨验收清单
 
-任何版本交付给用户前，必须完成以下三项核验并如实汇报实测数据：
+任何版本交付给用户前，必须完成以下四项核验并如实汇报实测数据：
 
-1. **自动化合规检查（`0 FAIL`）**：
-   - 分辨率 `1080×1920`（9:16）、`24fps` 恒定帧率（`0 missing / 0 gaps`）、`h264 / yuv420p / bt709`、`aac 2ch 48000Hz`；
-   - 响度 `-14 ± 2 LUFS`、真峰值 `<= -1.0 dBTP`；
-   - `0%` 异常黑帧、`0.0s` 冻结帧、`0` 闪帧、`0%` 异常静音、`0` 音频断档（若安装了 `ffmpeg-skill`，直接执行 `check.py <mp4> --platform tiktok --content`）。
-2. **跨镜音画同步交叉相关检验（必跑）**：
-   - 运行 `python3 skills/short-drama-craft/scripts/verify_av_sync.py --plan vertical_plan.json --master <mp4>`（横屏与竖屏各跑一次）；
+1. **内置全量交付机检 + 跨镜音画同步一并跑通（`0 FAIL`）**：
+   - 运行本 Skill 自带零外部依赖脚本：
+     `python3 skills/short-drama-craft/scripts/check_delivery_qc.py <mp4> --profile douyin|widescreen --plan vertical_plan.json --max-drift-ms 35`
+   - 自动核验：`faststart`（`moov` 在 `mdat` 前）、分辨率/画幅/时长/体积、`h264/yuv420p`、完整 `bt709/bt709/bt709` 标签、`24fps CFR`（`0 dup / 0 gap`）、响度 `-14 ± 2 LUFS` 与真峰值 `<= -1.0 dBTP`、首帧非纯色、黑帧/冻帧/单帧闪白、静音率/数字静音断档警告。
+2. **跨镜音画同步交叉相关检验（可独立运行）**：
+   - `python3 skills/short-drama-craft/scripts/verify_av_sync.py --plan vertical_plan.json --master <mp4>`（横屏与竖屏各跑一次）；
    - 确认解码视频帧数与预期总帧数一致、流级 `|A - V| <= 35 ms`，且全部对白镜 `MAX |A_start - V_cut| <= 35 ms`（帧—采样硬锁管线下目标为 **`0.0 ms`**）。
 3. **成片视觉与听觉复核**：
    - 从**最终生成的 MP4** 抽取本次所有改动镜、新增过渡镜、尾段切镜帧（带每帧 dB 标尺）及全片核心道具镜头的拼接图，肉眼核查构图、人脸、口型、道具比例与字幕安全区；

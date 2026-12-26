@@ -2,7 +2,7 @@
 
 AI 真人短剧制作与抖音/竖屏精华剪辑实战技能包（Agent Skill）。
 
-本仓库基于三部跨题材真人短剧的实战打磨——**《兴教门之变》**（后唐洛阳 · 10 分钟后期配音翻车复盘 → 3 分钟原生音画同出 + 抖音 9:16 精华版 v1–v8）、**《明光殿伏刀》**（北魏洛阳 · v1–v6 建筑/器物考据、定制纯器乐余弦闪避混音与双层光流去抖）与**《泳池边的收购案》**（现代热带黑色幽默商战 · v1–v5 真人原照去 UI 锁脸、多机位坐姿空间母版、1D 直轨推拉门、切出大景与实时航拍画中画全员在场锁、字速盲听门禁，以及 24 镜帧—采样硬锁将后半段 `-281.7 ms` 累积音画漂移清零至 `0.0 ms`）——把踩过的真实深坑、场景化提示词规则、自动化检查脚本与 FFmpeg 工程模板沉淀为一份可直接给 AI Agent（Claude Code / Codex / Antigravity / OpenClaw 等）加载执行的标准 Skill。
+本仓库基于三部跨题材真人短剧的实战打磨——**《兴教门之变》**（后唐洛阳 · 10 分钟后期配音翻车复盘 → 3 分钟原生音画同出 + 抖音 9:16 精华版 v1–v8）、**《明光殿伏刀》**（北魏洛阳 · v1–v6 建筑/器物考据、定制纯器乐余弦闪避混音与双层光流去抖）与**《泳池边的收购案》**（现代热带黑色幽默商战 · v1–v5 真人原照去 UI 锁脸、多机位坐姿空间母版、1D 直轨推拉门、切出大景与实时航拍画中画全员在场锁、字速盲听门禁，以及 24 镜帧—采样硬锁将后半段 `-281.7 ms` 累积音画漂移清零至 `0.0 ms`）——沉淀为一个**100% 独立闭环、零外部 Skill 依赖**的标准 Agent Skill（Claude Code / Codex / Antigravity / OpenClaw 等开箱即用，内含 5 份实战参考指南与 7 个纯标准库/`ffmpeg` 工具脚本，覆盖从剧作对白、首帧五步法、提示词体检、光流去抖到一键全量交付质检）。
 
 ## 三片成片总览（同一套 Skill · 横跨古装战争、宫廷权谋与真人原照现代喜剧）
 
@@ -133,16 +133,18 @@ short-drama-craft-skill/
         ├── SKILL.md                                 # 场景化执行手册与六道强制门禁（纯文本，适合 Agent 加载）
         ├── references/
         │   ├── postmortem-and-methodology.md        # 音画同出复盘、原照锁脸、字速盲听、古建器物考据与配乐避审
+        │   ├── script-keyframe-and-prompt-craft.md  # 对白博弈/暗梗、首帧五步法、换朝向左右陈设公式与 H3 六段模板
         │   ├── continuity-and-prop-gates.md         # 道具比例锁、坐姿母版、大景/画中画全员锁、1D推拉门与刚体避坑
-        │   ├── narrative-editing-gates.md           # 因果台词依赖审计、时空三拍过渡、情感收束与消除跳切
-        │   └── vertical-mastering-and-qc.md         # 双层抖动光流修复、余弦闪避、安全区字幕、FFmpeg 9.x与双轨验收
+        │   ├── narrative-editing-gates.md           # 因果台词依赖、三拍过渡、审片六档止损、呼吸余量与电话带通滤波
+        │   └── vertical-mastering-and-qc.md         # 双层抖动光流修复、帧—采样硬锁、HDR/BT.601/VFR 防坑与双轨验收
         └── scripts/
             ├── audit_drama_plan.py                  # 自动检查提示词与竖屏计划（含字速、推拉门、水陆分区、微摇与跳切）
+            ├── check_delivery_qc.py                 # 独立零依赖交付质检（faststart/BT.709/CFR/LUFS/黑冻闪帧/联动同步）
             ├── dejudder_pulldown.py                 # 扫描并分段光流修复 AI 视频 3:4 抽帧死帧（SHA-256 防旧备份误覆盖）
             ├── prop_audit_sheet.py                  # 生成全片道具/构图横向对比图（含 9:16 裁切框与标尺预览）
             ├── speech_envelope.py                   # 输出 0.25s 音频 RMS 包络、对白起止点与合生视频单帧切点
             ├── verify_av_sync.py                    # 逐镜交叉相关 + 切镜帧检测，拦截多镜拼接累积音画漂移
-            └── vertical_cut_template.py             # 16:9→1080×1920 帧—采样硬锁/锁中心/2×yuv444p余弦横摇与 -14 LUFS 母带模板
+            └── vertical_cut_template.py             # 16:9→1080×1920 帧—采样硬锁/BT.709矩阵转换/余弦横摇与母带模板
 ```
 
 ## 内置脚本快速预览
@@ -172,6 +174,10 @@ python3 skills/short-drama-craft/scripts/vertical_cut_template.py \
 # 6. 交叉相关 + 切镜帧检测：核验横竖双版成片全部对白镜音画同步（拦截容器质检漏掉的后半段累积漂移）
 python3 skills/short-drama-craft/scripts/verify_av_sync.py \
   --plan vertical_plan.json --master vertical_master.mp4 --max-drift-ms 35
+
+# 7. 一站式独立交付质检（零外部 Skill 依赖：faststart / BT.709 / 真 CFR / LUFS / 黑冻闪帧 / 静音断档 + 联动同步检查）
+python3 skills/short-drama-craft/scripts/check_delivery_qc.py \
+  vertical_master.mp4 --profile douyin --plan vertical_plan.json --max-drift-ms 35
 ```
 
 ## 许可协议

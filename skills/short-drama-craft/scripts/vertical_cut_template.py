@@ -94,38 +94,30 @@ def load_font(size: int, style: str = "bold", custom_font: str | None = None) ->
     raise RuntimeError("No usable TrueType font found; pass --font /path/to/font.ttf")
 
 
-def probe_media_info(path: Path) -> tuple[int, int, float, bool]:
-    wh_out = sp.check_output(
+def probe_media_info(path: Path) -> tuple[int, int, float, bool, tuple[str, str, str]]:
+    raw = sp.check_output(
         [
             "ffprobe", "-v", "error",
-            "-select_streams", "v:0",
-            "-show_entries", "stream=width,height",
-            "-of", "csv=p=0:s=x",
+            "-show_format", "-show_streams",
+            "-of", "json",
             str(path),
         ],
         text=True,
-    ).strip()
-    w_s, h_s = wh_out.splitlines()[0].split("x")
-    dur_out = sp.check_output(
-        [
-            "ffprobe", "-v", "error",
-            "-show_entries", "format=duration",
-            "-of", "default=nw=1:nk=1",
-            str(path),
-        ],
-        text=True,
-    ).strip()
-    a_out = sp.check_output(
-        [
-            "ffprobe", "-v", "error",
-            "-select_streams", "a",
-            "-show_entries", "stream=index",
-            "-of", "csv=p=0",
-            str(path),
-        ],
-        text=True,
-    ).strip()
-    return int(w_s), int(h_s), (float(dur_out) if dur_out and dur_out != "N/A" else 0.0), bool(a_out)
+    )
+    info = json.loads(raw)
+    streams = info.get("streams", [])
+    vs = next((s for s in streams if s.get("codec_type") == "video"), None)
+    if vs is None:
+        raise ValueError(f"No video stream found in {path}")
+    has_audio = any(s.get("codec_type") == "audio" for s in streams)
+    dur_s = info.get("format", {}).get("duration") or vs.get("duration")
+    dur = float(dur_s) if dur_s and dur_s != "N/A" else 0.0
+    color = (
+        str(vs.get("color_space", "")),
+        str(vs.get("color_transfer", "")),
+        str(vs.get("color_primaries", "")),
+    )
+    return int(vs["width"]), int(vs["height"]), dur, has_audio, color
 
 
 def probe_audio_duration(path: Path) -> float:
@@ -243,7 +235,13 @@ def main() -> int:
         src = resolve_path(cl["file"], base_dir)
         if not src.is_file():
             raise ValueError(f"Clip {cid} source file not found: {src}")
-        src_w, src_h, src_dur, has_audio = probe_media_info(src)
+        src_w, src_h, src_dur, has_audio, (c_space, c_trc, c_prim) = probe_media_info(src)
+        if c_trc in ("smpte2084", "arib-std-b67") or c_prim.startswith("bt2020") or c_space.startswith("bt2020"):
+            print(
+                f"WARN: Clip {cid} ({src.name}) is HDR/BT.2020 ({c_space}/{c_trc}/{c_prim}); "
+                "tone-map to SDR BT.709 before mixing with SDR AI clips to avoid washed-out colors.",
+                file=sys.stderr,
+            )
         t0, t1 = float(cl["in"]), float(cl["out"])
         if t0 < 0 or t0 >= t1:
             raise ValueError(f"Clip {cid} has invalid range: in={t0}, out={t1}")
@@ -383,7 +381,7 @@ def main() -> int:
                 vf = (
                     f"{v_trim}"
                     f"crop={cw}:{ch}:{x0_fixed}:{cy},"
-                    f"scale={W}:{H}:flags=lanczos,"
+                    f"scale={W}:{H}:flags=lanczos:out_color_matrix=bt709,"
                     f"unsharp=5:5:0.38:3:3:0.0,"
                     f"noise=alls=4:allf=t+u,"
                     f"{v_lock}"
@@ -412,7 +410,7 @@ def main() -> int:
                     f"format=yuv444p,"
                     f"scale={up_w}:{up_h}:flags=lanczos,"
                     f"crop={crop_w_up}:{crop_h_up}:{x_expr}:{cy_up},"
-                    f"scale={W}:{H}:flags=lanczos,"
+                    f"scale={W}:{H}:flags=lanczos:out_color_matrix=bt709,"
                     f"unsharp=5:5:0.38:3:3:0.0,"
                     f"noise=alls=4:allf=t+u,"
                     f"{v_lock}"
