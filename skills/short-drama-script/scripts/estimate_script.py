@@ -121,6 +121,7 @@ def parse_script(
     tag_counts: Counter[str] = Counter()
     speaker_stats: dict[str, dict[str, int]] = {}
     dialogue: list[str] = []
+    dialogue_sources: list[dict] = []
 
     total_dialogue_chars_incl = 0
     total_vo_chars_incl = 0
@@ -173,8 +174,9 @@ def parse_script(
     def record_speech(line_no: int, kind: str, speaker: str, utterance: str) -> None:
         nonlocal total_dialogue_chars_incl, total_vo_chars_incl, total_voiced_cjk, total_voiced_words, total_speech_sec
         sc = ensure_scene(line_no)
-        # Only suggest a comparison when the scene has one identified counter.
         dialogue.append(strip_parens(utterance))
+        dialogue_sources.append({"line": line_no, "speaker": speaker, "kind": kind})
+        # Only suggest a comparison when the scene has one identified counter.
         claim = AMMO_LINE_RE.search(dialogue[-1])
         if claim and len(ammo) == 1:
             token = claim.group(1).replace("两", "二")
@@ -381,6 +383,7 @@ def parse_script(
         "tags": dict(tag_counts),
         "speakers": speaker_stats,
         "dialogue": dialogue,
+        "dialogue_sources": dialogue_sources,
         "findings": findings,
     }
 

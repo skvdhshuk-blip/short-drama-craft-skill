@@ -13,6 +13,8 @@
 
 两个 `SKILL.md` 只负责选择当前任务和检查入口。重复错误按[纠错顺序](skills/short-drama-craft/references/quality-pyramid.md)处理。
 
+多场单集可看《木星轨道：请转人工》的[故事结构](skills/short-drama-script/references/story-engine-and-episode-arc.md)和[制作复盘](skills/short-drama-craft/references/postmortem-and-methodology.md)。这次 100 镜的剪辑涉及独立配音、仪表动画、跨镜借画面和中断续拍。
+
 | 先后 | 实现 | 示例 |
 |---|---|---|
 | 1. 输入和时间轴 | [单集文件分工](skills/short-drama-craft/references/production-contract.md)与 [edit_plan.py](skills/short-drama-craft/scripts/edit_plan.py) | 同一剪辑单驱动静态检查、竖屏导出、音画与运动核验。无效切点在编码前就会被拒绝 |
@@ -203,6 +205,9 @@ python3 skills/short-drama-craft/scripts/audit_drama_plan.py --prompts "$EP/分�
 
 # 素材未生成，先查剧本、视频提示词和剪辑单
 python3 "$QC" --project-dir "$EP" --skip-media --strict
+
+# 剧本、按放映顺序排列的拍摄单和剪辑单齐备，且要保留全部对白时
+python3 "$QC" --project-dir "$EP" --skip-media --full-dialogue --strict
 
 # 横竖同剪时分别检查两个文件。只在确认 D02 是纯物件镜头时排除它
 python3 "$QC" --project-dir "$EP" --strict --json \

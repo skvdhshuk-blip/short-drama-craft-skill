@@ -2,7 +2,7 @@
 name: short-drama-craft
 description: >-
   制作或返修 AI 真人短剧与剧情短片。从定稿剧本做定妆、首帧、视频提示词、连戏检查、
-  横屏剪辑与抖音竖屏母带，检查口型、动作、字幕、音画同步和成片质量。
+  多场单集剪辑与横竖母带，检查独立音轨、口型、动作、字幕、音画同步和成片质量。
   Use for AI short-drama production, continuity repair, vertical editing and delivery QC.
 license: MIT
 ---
@@ -16,6 +16,7 @@ license: MIT
 | 当前任务 | 先做什么 |
 |---|---|
 | 拿到剧本、接手已有项目 | 查看[文件分工与剪辑单格式](references/production-contract.md)。先确认用户要交付的版本 |
+| 多场单集、电话交叉剪辑、仪表动画 | 按[《请转人工》复盘](references/postmortem-and-methodology.md)安排表演、独立声音和图形。按原序保留全部对白时加 `--full-dialogue` |
 | 定妆、首帧、视频提示词 | 按[参考图与提示词模板](references/script-keyframe-and-prompt-craft.md)区分静帧和视频。先核对静帧，再生成视频 |
 | 轴线、比例、持物、战损、弹药 | 按[连戏与道具](references/continuity-and-prop-gates.md)核对前镜结果和后镜起点。用 `prop_audit_sheet.py` 看相邻画面 |
 | 切镜、节奏、台词接不上 | 用 `speech_envelope.py --scene-cuts` 找切点，按[叙事剪辑](references/narrative-editing-gates.md)决定保留、裁切或重拍 |
@@ -34,4 +35,4 @@ python3 scripts/run_quality_gates.py --project-dir "$EP" --strict \
   --master 制作成果/成片/横屏版.mp4 --master 制作成果/成片/竖屏版.mp4
 ```
 
-纯物件镜头按实际编号加 `--motion-exclude`。用 `--json` 保留逐项证据。查看报告里跳过的检查和待复核镜号。交付前对最终 MP4 抽看改动镜和接缝，实听对白。音画切点对齐不能证明嘴型正确，画面有变化也不能证明人在动。
+纯物件镜头按实际编号加 `--motion-exclude`。用 `--json` 查看 `skipped` 未测项和 `motion_review` 跨版待复核镜号。交付前对最终 MP4 抽看改动镜和接缝，实听对白。音画切点对齐不能证明嘴型正确，画面有变化也不能证明人在动。

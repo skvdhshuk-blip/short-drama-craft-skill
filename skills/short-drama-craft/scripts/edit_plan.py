@@ -15,6 +15,14 @@ MUSIC_TOLERANCE = 0.05
 CLIP_FIELDS = ("id", "file", "in", "out", "cx0", "cx1", "zoom", "act", "cues")
 
 
+def fmt_srt(sec: float) -> str:
+    ms = max(0, int(round(sec * 1000)))
+    h, ms = divmod(ms, 3600_000)
+    m, ms = divmod(ms, 60_000)
+    s, ms = divmod(ms, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
 class PlanError(ValueError):
     def __init__(self, code: str, target: str, message: str):
         self.code, self.target, self.message = code, target, message
@@ -125,6 +133,10 @@ def load_plan(path: Path) -> EditPlan:
             raise PlanError("PLAN_ZOOM_RANGE", cid, "Set zoom to 1 or higher.")
 
         frames = max(1, round((clip["out"] - clip["in"]) * FPS))
+        for key, value in (("start_frame", frame), ("frames", frames)):
+            if key in clip and (type(clip[key]) is not int or clip[key] != value):
+                raise PlanError("STALE_FRAME_CLOCK", cid,
+                                f"Rebuild {key} from the cut list (expected {value}) or omit the cached field.")
         start, end = frame / FPS, (frame + frames) / FPS
         cuts.append(Cut(clip, frame, frames, _cues(clip, start, end)))
         spans.setdefault(str(clip["act"]), [start, end])[1] = end

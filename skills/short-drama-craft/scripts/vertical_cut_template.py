@@ -60,7 +60,7 @@ import tempfile
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
-from edit_plan import FPS, MUSIC_TOLERANCE, SAMPLE_RATE as SR, SOURCE_TOLERANCE, PlanError, load_plan
+from edit_plan import FPS, MUSIC_TOLERANCE, SAMPLE_RATE as SR, SOURCE_TOLERANCE, PlanError, fmt_srt, load_plan
 
 W, H = 1080, 1920
 SAFE_CX = 510       # midpoint of Douyin safe horizontal span [60..960]
@@ -194,14 +194,6 @@ def render_sub_png(lines: list[str], out_path: Path, custom_font: str | None = N
         draw.text((x, y), ln, font=font, fill=(255, 255, 255, 255), stroke_width=stroke_w, stroke_fill=(14, 14, 18, 245))
         cur_y += lh + line_gap
     img.save(out_path)
-
-
-def fmt_srt(sec: float) -> str:
-    ms = max(0, int(round(sec * 1000)))
-    h, ms = divmod(ms, 3600_000)
-    m, ms = divmod(ms, 60_000)
-    s, ms = divmod(ms, 1000)
-    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
 
 def resolve_path(p: str, base_dir: Path) -> Path:

@@ -17,7 +17,7 @@ import re
 import subprocess as sp
 from pathlib import Path
 
-from edit_plan import MUSIC_TOLERANCE, PAN_THRESHOLD, SOURCE_TOLERANCE, PlanError, load_plan
+from edit_plan import FPS, MUSIC_TOLERANCE, PAN_THRESHOLD, SOURCE_TOLERANCE, Cut, EditPlan, PlanError, load_plan
 
 LONG_PROP_RE = re.compile(
     r"\b(?:bow|war\s+bow|longbow|recurve\s+bow|spear|halberd|lance|staff(?!\s+(?:id\b|badge\b|card\b|lanyard\b|member\b))|pike)\b|战弓|硬弓|强弓|长弓|角弓|长枪|长矛|长戟",
@@ -63,6 +63,7 @@ RIGID_PROP_RE = re.compile(
 DURATION_LINE_RE = re.compile(r"^(?:-[ \t]*)?(?:时长：|duration:)[ \t]*(\d+(?:\.\d+)?)[ \t]*s\b", re.I | re.M)
 FRAME_MODE_RE = re.compile(r"^-[ \t]*(?:模式：|mode:)[ \t]*first_(?:last_)?frame\b", re.I | re.M)
 DIALOGUE_TAG_RE = re.compile(r"<d>(.*?)</d>", re.S)
+TRACK_RE = re.compile(r"-\s*独立音轨\s+L(\d+)\s*·\s*([^｜|]+?)\s*[｜|]\s*<d>(.+?)</d>")
 LAUGH_MOD_RE = re.compile(r"\b(?:chuckl\w*|laugh\w*|giggl\w*)\b", re.I)
 
 GATE_RE = re.compile(r"\bgate\b|铁门|栅门", re.I)
@@ -144,7 +145,7 @@ def spoken_text(text: str) -> str:
     return "".join(ch for ch in text.casefold() if ch.isalnum())
 
 
-def audit_prompts_file(path: Path, findings: list[dict], units: dict[str, list[str]]) -> int:
+def audit_prompts_file(path: Path, findings: list[dict], units: dict[str, list[str]], tracks: dict) -> int:
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as exc:
@@ -163,8 +164,18 @@ def audit_prompts_file(path: Path, findings: list[dict], units: dict[str, list[s
 
         is_still = uid.startswith("SHOT-")
         dur_m = DURATION_LINE_RE.search(sec)
-        dialogues = list(DIALOGUE_TAG_RE.finditer(sec))
-        units[uid] = [] if is_still else [spoken_text(d.group(1)) for d in dialogues]
+        units[uid] = [] if is_still else [spoken_text(s) for s in DIALOGUE_TAG_RE.findall(sec)]
+        # Keep existing prompt checks, excluding dialogue added in the separate mix.
+        model_text = re.sub(r"^-[ \t]*独立音轨.*$", "", sec, flags=re.M)
+        dialogues = list(DIALOGUE_TAG_RE.finditer(model_text))
+        for line in re.findall(r"^-[ \t]*独立音轨.*$", sec, re.M):
+            track = TRACK_RE.fullmatch(line.strip())
+            if not track or not spoken_text(track[3]):
+                add_finding(findings, "ERROR", "TRACK_FORMAT", uid,
+                            "Use - 独立音轨 L01 · 说话人 ｜ <d>[Chinese] 台词</d> outside the model prompt.")
+                continue
+            tracks.setdefault(uid, []).append({"id": int(track[1]), "speaker": track[2].strip(),
+                                                "text": spoken_text(track[3])})
         if is_still:
             if not re.search(r"^>[ \t]*\S", sec, re.M):
                 add_finding(findings, "ERROR", "PROMPT_CONTRACT_MISSING", uid, "Add a non-empty > first-frame prompt.")
@@ -210,7 +221,7 @@ def audit_prompts_file(path: Path, findings: list[dict], units: dict[str, list[s
             )
 
         # 3. Multi-person dialogue without bystander lip lock
-        if MULTI_SUBJ_RE.search(sec) and DIALOGUE_RE.search(sec) and not BYSTANDER_LOCK_RE.search(sec):
+        if MULTI_SUBJ_RE.search(sec) and DIALOGUE_RE.search(model_text) and not BYSTANDER_LOCK_RE.search(sec):
             add_finding(
                 findings,
                 "WARN",
@@ -234,7 +245,7 @@ def audit_prompts_file(path: Path, findings: list[dict], units: dict[str, list[s
             dur = float(dur_m.group(1))
             cjk = sum(count_cjk(d.group(1)) for d in dialogues)
             rate = cjk / dur if dur else 0.0
-            has_laugh = bool(LAUGH_MOD_RE.search(sec[:dialogues[0].start()]))
+            has_laugh = bool(LAUGH_MOD_RE.search(model_text[:dialogues[0].start()]))
             if rate > 7.25 or (rate > 6.5 and has_laugh):
                 add_finding(
                     findings, "WARN", "DIALOGUE_SPEECH_RATE", uid,
@@ -297,6 +308,36 @@ def audit_prompts_file(path: Path, findings: list[dict], units: dict[str, list[s
     return checked
 
 
+def audit_reaction(cut: Cut, plan: EditPlan, root: Path, skip_media: bool, findings: list[dict]) -> None:
+    """A picture-only insert borrows unused source frames without extending the cut."""
+    cid, insert = cut.clip["id"], cut.clip["reaction"]
+    if (not isinstance(insert, dict)
+            or any(type(insert.get(k)) is not int or insert[k] < 0
+                   for k in ("shot", "first_frame", "at_frame", "frames"))
+            or not isinstance(insert.get("half_speed", False), bool)
+            or not insert["frames"] or insert["at_frame"] + insert["frames"] > cut.frames):
+        add_finding(findings, "ERROR", "REACTION_RANGE", cid,
+                    f"Use nonnegative frame indices and fit the entire reaction inside {cut.frames} frames.")
+        return
+    donors = [c for c in plan.cuts if c.clip.get("shot") == insert["shot"]]
+    if len(donors) != 1:
+        add_finding(findings, "ERROR", "REACTION_SOURCE", cid, "Reference a unique source shot number.")
+        return
+    donor = donors[0]
+    first, length = insert["first_frame"], insert["frames"]
+    end = first + ((length + 1) // 2 if insert.get("half_speed") else length)
+    used = round(donor.clip["in"] * FPS)
+    if first < used + donor.frames and end > used:
+        add_finding(findings, "WARN", "REACTION_REPLAY", cid,
+                    f"Source [{first},{end}) repeats frames from {donor.clip['id']}. Use unused frames or verify the replay.")
+    if not skip_media:
+        source = donor.clip.get("source", donor.clip["file"])
+        duration = probe_duration(root / source) if isinstance(source, str) else None
+        if duration is None or end > round(duration * FPS):
+            add_finding(findings, "ERROR", "REACTION_OVERRUN", cid,
+                        f"Check {donor.clip['id']} source and shorten the insert. It needs frames [{first},{end}).")
+
+
 def audit_vertical_plan(plan_path: Path, base_dir: Path | None, skip_media: bool,
                         findings: list[dict], units: dict[str, list[str]]) -> tuple[int, int, list[str]]:
     try:
@@ -317,6 +358,8 @@ def audit_vertical_plan(plan_path: Path, base_dir: Path | None, skip_media: bool
         cl = cut.clip
         cid, rel_file, t1 = cl["id"], cl["file"], cl["out"]
         src = (root / rel_file).resolve()
+        if "reaction" in cl:
+            audit_reaction(cut, plan, root, skip_media, findings)
         # One source can supply several trimmed cuts. Compare only the surviving words.
         captions = spoken_text("".join("".join(lines) for _, _, lines in cut.cues))
         if count_cjk(captions):
@@ -451,11 +494,12 @@ def main() -> int:
 
     findings: list[dict] = []
     units: dict[str, list[str]] = {}
+    tracks: dict[str, list[dict]] = {}
     prompt_count = 0
     clip_count = captions_checked = 0
     unmatched_captions = []
     for p in args.prompts:
-        prompt_count += audit_prompts_file(p, findings, units)
+        prompt_count += audit_prompts_file(p, findings, units, tracks)
     if args.plan:
         clip_count, captions_checked, unmatched_captions = audit_vertical_plan(
             args.plan, args.base_dir, args.skip_media, findings, units
@@ -470,6 +514,7 @@ def main() -> int:
             "ok": ok,
             "prompts_checked": prompt_count,
             "dialogue": {uid: text for uid, text in units.items() if text},
+            "tracks": tracks,
             "clips_checked": clip_count,
             "caption_cuts_checked": captions_checked,
             "unmatched_captions": unmatched_captions,

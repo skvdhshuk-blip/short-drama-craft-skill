@@ -12,7 +12,7 @@ license: MIT
 
 | 任务 | 做法与参考 |
 |---|---|
-| 点子、单集、连载 | 用[故事结构](references/story-engine-and-episode-arc.md)找人物目标、代价与转折。方向已定就直接写。多集用 `episode-map.jsonl` 记录各集结尾的现场状态 |
+| 点子、单集、连载 | 用[故事结构](references/story-engine-and-episode-arc.md)找人物目标、代价与转折。短篇扩成多场单集看模式 C。多集用 `episode-map.jsonl` 记录各集结尾的现场状态 |
 | 改编、对白、润色 | 按[对白与改编](references/dialogue-adaptation-and-polish.md)检查人物各自想赢什么。删掉观众已看懂的解释 |
 | 整理来稿、写拍摄稿 | 按[剧本格式与范例](references/screenplay-format-and-examples.md)落场次和制作标记。只做整理时保留原稿，单列改意处 |
 
