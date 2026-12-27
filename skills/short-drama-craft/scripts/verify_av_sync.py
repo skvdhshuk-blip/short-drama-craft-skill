@@ -84,6 +84,23 @@ def pcm_rms_dbfs(samples, start: int, end: int) -> float:
     return 20.0 * math.log10(rms)
 
 
+def reference_window(samples, start: int, duration: float) -> tuple[int, int] | None:
+    """Keep the opening when usable. Otherwise find sound within this cut only."""
+    end = min(len(samples), start + round((duration - 0.10) * SR))
+    width = min(round(2.2 * SR), end - start)
+    if width < round(0.35 * SR):
+        return None
+
+    def level(pos: int) -> float:
+        return pcm_rms_dbfs(samples, pos, pos + width)
+
+    if level(start) > -45.0:
+        return start, width
+    # Overlap the windows and include the tail, even for a short late reply.
+    best = max(range(end - width, start, -(width // 2)), key=level, default=start)
+    return (best, width) if level(best) > -45.0 else None
+
+
 def detect_visual_cuts(mp4: Path, exp_frames: list[int], radius: int = 12) -> tuple[dict[int, tuple[int, float, bool]], int]:
     """Decode tiny 64x36 grayscale frames and locate max L1 cut diff near each expected cut frame."""
     w, h = 64, 36
@@ -297,14 +314,16 @@ def main() -> int:
         raw_a_t0 = max(0.0, cl["in"] - off_s)
         extra_delay_s = max(0.0, off_s - cl["in"])
         s0 = int(round(raw_a_t0 * SR))
-        seg_len = min(int(round(min(2.2, max(0.0, cut.duration - extra_delay_s - 0.10)) * SR)), len(s_audio) - s0)
-        if seg_len < int(0.35 * SR) or pcm_rms_dbfs(s_audio, s0, s0 + seg_len) <= -45.0:
+        window = reference_window(s_audio, s0, cut.duration - extra_delay_s)
+        if window is None:
             if cut.cues:
                 unverified[cl["id"]] = "Source too short or quiet for correlation"
             continue
 
-        ref = s_audio[s0 : s0 + seg_len]
-        exp_a = cut.start + extra_delay_s
+        pos, seg_len = window
+        ref = s_audio[pos : pos + seg_len]
+        ref_offset = extra_delay_s + (pos - s0) / SR
+        exp_a = cut.start + ref_offset
         lo_s = max(0, int(round((exp_a - args.search_window) * SR)))
         hi_s = min(len(m_audio), int(round((exp_a + args.search_window) * SR)) + seg_len)
         hay = m_audio[lo_s:hi_s]
@@ -314,7 +333,7 @@ def main() -> int:
             continue
 
         best_i = correlate_offset_numpy(hay, ref) if np is not None else correlate_offset_stdlib(hay, ref)
-        a_start = (lo_s + best_i) / float(SR) - extra_delay_s
+        a_start = (lo_s + best_i) / float(SR) - ref_offset
         v_cut_f, cut_diff, weak_cut = cuts_map[cut.start_frame]
         v_cut = v_cut_f / float(fps)
         av_ms = (a_start - v_cut) * 1000.0
@@ -329,6 +348,7 @@ def main() -> int:
             "v_cut_frame": v_cut_f,
             "v_cut_s": round(v_cut, 4),
             "a_start_s": round(a_start, 4),
+            "reference_offset_s": round(ref_offset, 4),
             "av_err_ms": round(av_ms, 2),
             "a_exp_err_ms": round(a_exp_ms, 2),
             "cut_diff": round(cut_diff, 2),
@@ -366,9 +386,10 @@ def main() -> int:
         for r in rows:
             tag = "OK" if r["ok"] else "FAIL"
             wc = " (weak-cut->exp)" if r["weak_cut"] else ""
+            offset = f" | ref=+{r['reference_offset_s']:.3f}s" if r["reference_offset_s"] else ""
             print(
                 f"  [{tag:4s}] {r['id']:6s} V_cut={r['v_cut_s']:7.3f}s (f={r['v_cut_frame']:4d}, exp={r['exp_frame']:4d}){wc} | "
-                f"A_start={r['a_start_s']:7.3f}s | A-V={r['av_err_ms']:+6.1f} ms | A-exp={r['a_exp_err_ms']:+6.1f} ms"
+                f"A_start={r['a_start_s']:7.3f}s | A-V={r['av_err_ms']:+6.1f} ms | A-exp={r['a_exp_err_ms']:+6.1f} ms{offset}"
             )
         print(
             f"RESULT: {'PASS' if ok else 'FAIL'} | checked={len(rows)} clips | "

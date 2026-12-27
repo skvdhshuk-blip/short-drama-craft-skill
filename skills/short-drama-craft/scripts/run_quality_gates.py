@@ -11,8 +11,8 @@ import sys
 from itertools import zip_longest
 from pathlib import Path
 
-from audit_drama_plan import count_cjk, spoken_text
-from edit_plan import EditPlan, fmt_srt, load_plan
+from audit_drama_plan import count_cjk
+from edit_plan import EditPlan, fmt_srt, load_plan, spoken_text
 
 SCRIPTS = Path(__file__).resolve().parent
 ESTIMATOR = SCRIPTS.parents[1] / "short-drama-script" / "scripts" / "estimate_script.py"
@@ -174,14 +174,14 @@ def main() -> int:
             skipped["source-probe"] = "Source media not probed."
         audit = check("static-plan", SCRIPTS / "audit_drama_plan.py", *inputs, *plan)
         if audit.get("unmatched_captions"):
-            skipped["caption-match"] = "No matching Chinese <d> for: " + ", ".join(audit["unmatched_captions"])
+            skipped["caption-match"] = "No matching Chinese dialogue for: " + ", ".join(audit["unmatched_captions"])
         units = audit.pop("dialogue", {})
         phrases = [(uid, text) for uid, lines in units.items() for text in lines if count_cjk(text)]
         if not args.full_dialogue and screenplay is not None and phrases:
             script = "\n".join(spoken_text(line) for line in screenplay)
             findings = [
                 {"severity": "WARN", "code": "SCRIPT_DIALOGUE_MISMATCH", "target": uid,
-                 "message": f"Check <d> '{text[:28]}' against 剧本.md. Apply the approved wording before regenerating."}
+                 "message": f"Check dialogue '{text[:28]}' against 剧本.md. Apply the approved wording before regenerating."}
                 for uid, text in phrases if text not in script
             ]
             ok = not findings or not args.strict

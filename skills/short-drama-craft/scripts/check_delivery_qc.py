@@ -31,6 +31,7 @@ import statistics
 import struct
 import subprocess as sp
 import sys
+from itertools import chain
 from pathlib import Path
 
 try:
@@ -142,7 +143,7 @@ def analyze_video_content(path: Path, fps: float) -> dict:
     ])
     n = len(raw) // fsz
     if n == 0:
-        return {"frames": 0, "first_luma": 0.0, "first_std": 0.0, "black_pct": 100.0, "frozen_s": 0.0, "flashes": 0}
+        return {"frames": 0, "first_luma": 0.0, "first_std": 0.0, "black_pct": 100.0, "frozen_s": 0.0, "low_motion": [], "flashes": 0}
 
     if np is not None:
         arr = np.frombuffer(raw[: n * fsz], dtype=np.uint8).reshape(n, fsz).astype(np.float32)
@@ -151,15 +152,6 @@ def analyze_video_content(path: Path, fps: float) -> dict:
         means = np.mean(arr, axis=1)
         black_pct = float(np.sum(means < 18.0)) * 100.0 / n
         diffs = np.mean(np.abs(arr[1:] - arr[:-1]), axis=1) if n > 1 else np.zeros(0, dtype=np.float32)
-        cur_f = 0
-        max_f = 0
-        for d in diffs:
-            if d < 0.8:
-                cur_f += 1
-                if cur_f > max_f:
-                    max_f = cur_f
-            else:
-                cur_f = 0
         flashes = 0
         if n > 2:
             d2 = np.mean(np.abs(arr[2:] - arr[:-2]), axis=1)
@@ -178,8 +170,7 @@ def analyze_video_content(path: Path, fps: float) -> dict:
         prev: list[int] | None = None
         prev2: list[int] | None = None
         prev_d = 0.0
-        cur_f = 0
-        max_f = 0
+        diffs = []
         flashes = 0
         for i in range(n):
             base = i * fsz
@@ -188,12 +179,7 @@ def analyze_video_content(path: Path, fps: float) -> dict:
                 black += 1
             if prev is not None:
                 d = sum(abs(a - b) for a, b in zip(cur, prev)) / float(cnt)
-                if d < 0.8:
-                    cur_f += 1
-                    if cur_f > max_f:
-                        max_f = cur_f
-                else:
-                    cur_f = 0
+                diffs.append(d)
                 if prev2 is not None and prev_d > 35.0 and d > 35.0:
                     d2 = sum(abs(a - b) for a, b in zip(cur, prev2)) / float(cnt)
                     if d2 < 10.0:
@@ -203,12 +189,23 @@ def analyze_video_content(path: Path, fps: float) -> dict:
             prev = cur
         black_pct = black * 100.0 / n
 
+    # Each difference spans two frames. Flush a low-motion run at EOF too.
+    low_motion = []
+    start = max_f = 0
+    for end, diff in enumerate(chain(diffs, [math.inf])):
+        if diff < 0.8:
+            continue
+        max_f = max(max_f, end - start)
+        if fps > 0 and end - start > 4 * fps:
+            low_motion.append(f"{start / fps:.3f}–{end / fps:.3f}s")
+        start = end + 1
     return {
         "frames": n,
         "first_luma": first_luma,
         "first_std": first_std,
         "black_pct": black_pct,
         "frozen_s": (max_f / fps) if fps > 0 else 0.0,
+        "low_motion": low_motion,
         "flashes": flashes,
     }
 
@@ -353,7 +350,10 @@ def main() -> int:
     vc = analyze_video_content(args.master, r_fps or 24.0)
     record("PASS" if vc["first_std"] >= 4.0 else "WARN", "first_frame", f"luma={vc['first_luma']:.0f}, std={vc['first_std']:.1f}", "expected non-flat opening frame (std >= 4.0)")
     record("PASS" if vc["black_pct"] <= 10.0 else "FAIL", "black_frames", f"{vc['black_pct']:.1f}%", "expected <= 10% black")
-    record("PASS" if vc["frozen_s"] <= 4.0 else "FAIL", "frozen_frames", f"longest={vc['frozen_s']:.2f}s", "expected <= 4.0s frozen")
+    detail = "expected <= 4.0s low motion"
+    if vc["low_motion"]:
+        detail += ". Review " + ", ".join(vc["low_motion"]) + ". Check the performance before editing. Do not add artificial zoom."
+    record("PASS" if vc["frozen_s"] <= 4.0 else "FAIL", "frozen_frames", f"longest={vc['frozen_s']:.2f}s", detail)
     record("PASS" if vc["flashes"] == 0 else "WARN", "flash_frames", f"{vc['flashes']}", "expected 0 isolated single-frame spikes")
 
     # 7. Audio stream, loudness & content

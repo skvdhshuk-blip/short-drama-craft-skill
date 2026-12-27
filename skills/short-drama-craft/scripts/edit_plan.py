@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -62,6 +63,12 @@ def _text(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
+def spoken_text(text: str) -> str:
+    # Ignore speaker labels, language tags, whitespace and punctuation.
+    text = re.sub(r"【[^】]+】|\[[A-Za-z-]+\]", "", text)
+    return "".join(ch for ch in text.casefold() if ch.isalnum())
+
+
 def _numbers(obj: dict, fields: tuple[str, ...], target: str) -> None:
     for field in fields:
         value = obj.get(field, 0)
@@ -90,6 +97,32 @@ def _cues(clip: dict, start: float, end: float) -> list[tuple[float, float, list
             raise PlanError("PLAN_CUE_OVERLAP", target, "Order cues and merge simultaneous lines into one cue.")
         result.append((cs, ce, lines))
     return result
+
+
+def _check_source_marks(cut: Cut) -> None:
+    """Protect observed beats in source seconds when the editor moves a cut."""
+    clip = cut.clip
+    marks = clip.get("source_marks", [])
+    if not isinstance(marks, list):
+        raise PlanError("SOURCE_MARK_FORMAT", clip["id"], "source_marks 应为数组，每项标记一个原片时刻。")
+    for i, mark in enumerate(marks, 1):
+        target = f"{clip['id']}:mark{i}"
+        if (not isinstance(mark, dict) or "at" not in mark or ("text" in mark) == ("action" in mark)
+                or not _text(mark.get("text", mark.get("action")))):
+            raise PlanError("SOURCE_MARK_FORMAT", target, "填写原片秒数 at，并选填一项台词 text 或动作 action。")
+        _numbers(mark, ("at",), target)
+        word = spoken_text(mark["text"]) if "text" in mark else None
+        if mark["at"] < 0 or word == "":
+            raise PlanError("SOURCE_MARK_FORMAT", target, "原片秒数须非负，台词须含实际说出的字。")
+        offset = clip.get("audio_offset_ms", 0) / 1000 if word else 0
+        rel = round(mark["at"] - clip["in"] + offset, 9)
+        if not 0 <= rel < cut.duration:
+            raise PlanError("SOURCE_MARK_TRIMMED", target,
+                            f"原片 {mark['at']:g}s 的「{word or mark['action']}」被剪掉。调整切点或核对所用拍次。")
+        at = round(cut.start + rel, 3)
+        if word and not any(s <= at < e and word in spoken_text("".join(lines)) for s, e, lines in cut.cues):
+            raise PlanError("SOURCE_MARK_CAPTION", target,
+                            f"「{word}」发声时没有对应字幕。检查段内 {rel:.3f}s（成片 {at:.3f}s），按停顿拆分或调整字幕。")
 
 
 def load_plan(path: Path) -> EditPlan:
@@ -138,7 +171,9 @@ def load_plan(path: Path) -> EditPlan:
                 raise PlanError("STALE_FRAME_CLOCK", cid,
                                 f"Rebuild {key} from the cut list (expected {value}) or omit the cached field.")
         start, end = frame / FPS, (frame + frames) / FPS
-        cuts.append(Cut(clip, frame, frames, _cues(clip, start, end)))
+        cut = Cut(clip, frame, frames, _cues(clip, start, end))
+        _check_source_marks(cut)
+        cuts.append(cut)
         spans.setdefault(str(clip["act"]), [start, end])[1] = end
         frame += frames
 

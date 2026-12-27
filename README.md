@@ -1,28 +1,51 @@
-# short-drama-craft-skill（AI 真人短剧全链路双技能套装）
+# 短剧场记 · 从创意到成片
 
-本仓库提供一套**100% 独立闭环、零外部 Skill 依赖**的 AI 真人短剧全流程双技能包（`npx skills add` 一次安装全部两个技能）：
+短剧场记是一套免费开源的 AI 短剧创作技能。给它一句话，就能开始写戏、设计人物、拆分镜、准备参考图和视频提示词。拿到素材后，按镜号剪辑、配音、上字幕，交付前再检查连戏。也可以从已有剧本或视频接着做。
 
-| 技能 | 定位 | 核心产出 |
-|---|---|---|
-| **`short-drama-script`** | **编剧与可拍性前置** | 一句话故事核、单集五拍弧线 / 多集 `episode-map.jsonl`、去 AI 味标准 `剧本.md`、`estimate_script.py` 估时与单句 `<=44` 字预检 |
-| **`short-drama-craft`** | **制作工艺与双端母带交付** | 三级定妆板、防穿帮提示词、音画同出、光流去抖、帧—采样硬锁 `16:9` / `9:16` 母带与 `run_quality_gates.py` 分阶段检查 |
+**开源版 1.2.0**　[用中文试拍一镜](skills/short-drama-craft/references/workbuddy.md)，中断后按制作记录核对已有原片。剪短前可以[标记关键台词和动作](skills/short-drama-craft/references/production-contract.md#剪短前标记关键字和动作)，保留举杯后的停顿和迟来的回答。
 
-本套规则基于四部跨题材真人短剧的实战打磨——**《兴教门之变》**（后唐洛阳 · 10 分钟后期配音翻车复盘 → 3 分钟原生音画同出 + 抖音 9:16 精华版 v1–v8）、**《明光殿伏刀》**（北魏洛阳 · v1–v6 建筑/器物考据、定制纯器乐余弦闪避混音与双层光流去抖）、**《泳池边的收购案》**（现代热带黑色幽默商战 · v1–v5 真人原照去 UI 锁脸、多机位坐姿空间母版、1D 直轨推拉门、切出大景与实时航拍画中画全员在场锁、字速盲听门禁，以及 24 镜帧—采样硬锁将后半段 `-281.7 ms` 累积音画漂移清零至 `0.0 ms`）与**《木星轨道：最后三发》**（硬科幻战术枪战 · v1–v10 180° 走廊轴线与 `+Z` 出口锁、`7.8` 头身比例 Previs、`3.0` 头身能量盾地标锁、`0 cm` 贴胸单调锁、台词弹药守恒与首帧禁预画光束、`25°–30°` 微张唇口型拆分，以及去相机运动补偿的画面残差筛查）——可直接给 AI Agent（Claude Code / Codex / Antigravity / OpenClaw 等）加载执行。
+[在 WorkBuddy 免费试用](https://www.workbuddy.cn/share/asset?shareCode=tWD7FUwHYxg8141Op8pWG2&sig=0jAid9LVcC0cS2lP)　·　[本地安装](#安装方式)　·　[视频接入指南](skills/short-drama-craft/references/video-access.md)
 
-## 质量倒金字塔
+## 复制这句话试试
 
-两个 `SKILL.md` 只负责选择当前任务和检查入口。重复错误按[纠错顺序](skills/short-drama-craft/references/quality-pyramid.md)处理。
+> 飞船失去动力，船上有一个人和他的仿生人搭档。救援队问，船上有几个人？请把它拍成一场有反转的戏。先给我剧本、三镜分镜和能直接用的提示词，暂时别花钱。
 
-多场单集可看《木星轨道：请转人工》的[故事结构](skills/short-drama-script/references/story-engine-and-episode-arc.md)和[制作复盘](skills/short-drama-craft/references/postmortem-and-methodology.md)。这次 100 镜的剪辑涉及独立配音、仪表动画、跨镜借画面和中断续拍。
+| 01　听见问题 | 02　看见读数 | 03　听到回答 |
+|:---:|:---:|:---:|
+| ![林曜听见接线员问被困人数](assets/first-cut-question.png) | ![舱内生命信号只有 1](assets/first-cut-signal.png) | ![陈默回答两个人](assets/first-cut-answer.png) |
+| “报一下被困人数。” | 仪表显示 **1**。 | “两个人。” |
 
-| 先后 | 实现 | 示例 |
-|---|---|---|
-| 1. 输入和时间轴 | [单集文件分工](skills/short-drama-craft/references/production-contract.md)与 [edit_plan.py](skills/short-drama-craft/scripts/edit_plan.py) | 同一剪辑单驱动静态检查、竖屏导出、音画与运动核验。无效切点在编码前就会被拒绝 |
-| 2. 静态检查 | [编剧检查](skills/short-drama-script/scripts/estimate_script.py)与[提示词、剪辑单检查](skills/short-drama-craft/scripts/audit_drama_plan.py) | 对照显示余量与报数，沿剧本原句、视频台词、剪辑单字幕逐步核对 |
-| 3. 成片验证 | [总检查](skills/short-drama-craft/scripts/run_quality_gates.py) | 汇总横竖两版的实测帧数、音画偏差、响度、运动告警和未测项 |
-| 4. 人工复核 | 按镜号回看、实听 | 核对嘴型、实际开火次数、道具状态和表演。区分人物说谎与剧本错误 |
+**为什么要多切一镜？** 如果接线员一问，陈默就答“两个人”，观众只听到报数。先让仪表给出答案，观众才知道，陈默把仿生人也算了进去。
 
-## 四片成片总览（同一套 Skill · 横跨古装战争、宫廷权谋、现代喜剧与硬科幻枪战）
+三张图来自用《木星轨道：请转人工》原素材重剪的 10.67 秒短片。仓库提供拍摄稿与剪辑单，原始视频需自备。
+
+[剧本](skills/short-drama-craft/templates/first-cut/剧本.md) → [分镜](skills/short-drama-craft/templates/first-cut/分镜.md) → [逐镜提示词](skills/short-drama-craft/templates/first-cut/视频提示词.md) → [剪辑单](skills/short-drama-craft/templates/first-cut/vertical_plan.json) → [试拍与导出步骤](skills/short-drama-craft/references/idea-to-film.md)
+
+## 没有视频 API，也能开始吗？
+
+可以。先把戏写出来。需要画面时，再按手头的条件选。
+
+| 你手上有什么 | 现在能做什么 |
+|---|---|
+| 一句点子，无视频 API | 写故事、对白、分镜、角色与场景设定，给出逐镜拍摄说明 |
+| 已有素材 | 按镜号整理片段，核对原声、字幕和画幅，缺哪镜补哪镜 |
+| 助手内置的视频工具 | 先查当前账号能否生成、支持哪种画幅和声音、试一镜需要多少积分 |
+| 视频生成网页 | 复制[一镜试拍卡](skills/short-drama-craft/references/video-access.md#一镜试拍卡)到网页，生成后把视频交回助手 |
+| 已授权的视频工具或接口 | 按[视频接入指南](skills/short-drama-craft/references/video-access.md)确认模型、费用和素材授权，先验一镜，再拍余下镜头 |
+
+用 WorkBuddy 时，先看「新建任务」的[生图生视频](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Design-Idea)。如果工具可用，把第一镜的拍摄词交给它，先核对[积分消耗与授权](https://www.workbuddy.cn/docs/workbuddy/Changelog-5.9.1)。选用外部接口时，可以直接这样问助手。
+
+> 我在……设备上用……平台。请先检查有哪些可用连接，再教我在本机配置。第一镜拍 6 秒，选什么模型，会发出哪些素材，要花多少钱？先帮我算，暂时别提交。
+
+第三方视频服务按平台计费。只告诉助手平台和设备，不要把密钥粘贴到聊天或项目里。批量检查需 Python 3.10+，媒体检查需 FFmpeg 和 ffprobe，竖屏导出另需 Pillow 和中文字体。内置模板导出竖屏 MP4 与 SRT，横屏可按同一剪辑单用已有工具另行导出。
+
+[开源版采用 MIT 许可](./LICENSE)。开源仓库可一次安装两个技能，`short-drama-script` 负责剧本，`short-drama-craft` 接手制作与返修。见[安装方式](#安装方式)。
+
+## 六部短剧的实际做法
+
+**《杯酒释兵权》**　给 WorkBuddy 两张科幻角色图，从古装定妆开始，先试拍一句「坐」和半张饼的来历，再用 12 条带普通话原声的素材剪出 83 秒竖屏短剧。见[中文试拍稿、续拍记录和关键动作剪法](skills/short-drama-craft/references/workbuddy.md)。
+
+**《木星轨道：请转人工》**　全片有 100 个镜头，涉及多场衔接、独立配音、仪表动画和中断续拍。详见[故事结构](skills/short-drama-script/references/story-engine-and-episode-arc.md)和[制作复盘](skills/short-drama-craft/references/postmortem-and-methodology.md)。
 
 **《木星轨道：最后三发》抖音 9:16 竖屏成片（v10 · 7.8头身比例 Previs + 3.0头身盾锁 + 严格三发守恒 + 非刚性呼吸反僵硬）**
 
@@ -42,7 +65,7 @@
 
 ## 这个 Skill 在各个场景能解决什么
 
-下列示例来自四部短剧的成片、历史备份、光流曲线和检查脚本输出。
+下列六个场景来自另外四部短剧的成片、历史备份、运动曲线和检查脚本输出。
 
 ### 场景一：皇家建筑规制大景 & 室内器物暗流文戏
 解决泛写 `ancient door / board game` 导致的“灰木破庙门”、现代红骰子穿越与反打光向跳戏；通过 `LOC-*` 形制材质词锁、冷暖双光轴线、`same_pass` 音画同出与旁观者闭口锁立住历史正剧质感：
@@ -77,6 +100,17 @@
 ![去相机运动补偿的非刚性人体关节运动审计前后对比](./assets/kunlun7-nonrigid-motion-qc.jpg)
 
 ---
+
+## 质量倒金字塔
+
+两个 `SKILL.md` 只负责选择当前任务和检查入口。重复错误按[纠错顺序](skills/short-drama-craft/references/quality-pyramid.md)处理。
+
+| 先后 | 实现 | 示例 |
+|---|---|---|
+| 1. 输入和时间轴 | [单集文件分工](skills/short-drama-craft/references/production-contract.md)与 [edit_plan.py](skills/short-drama-craft/scripts/edit_plan.py) | 同一剪辑单驱动静态检查、竖屏导出、音画与运动核验。无效切点在编码前就会被拒绝 |
+| 2. 静态检查 | [编剧检查](skills/short-drama-script/scripts/estimate_script.py)与[提示词、剪辑单检查](skills/short-drama-craft/scripts/audit_drama_plan.py) | 对照显示余量与报数，沿剧本原句、视频台词、剪辑单字幕逐步核对 |
+| 3. 成片验证 | [总检查](skills/short-drama-craft/scripts/run_quality_gates.py) | 汇总横竖两版的实测帧数、音画偏差、响度、运动告警和未测项 |
+| 4. 人工复核 | 按镜号回看、实听 | 核对嘴型、实际开火次数、道具状态和表演。区分人物说谎与剧本错误 |
 
 ## 硬核质检门禁实证（翻车拦截与零成本光流去抖）
 
@@ -116,6 +150,8 @@
 
 ## 安装方式
 
+打开 WorkBuddy [商店页](https://www.workbuddy.cn/share/asset?shareCode=tWD7FUwHYxg8141Op8pWG2&sig=0jAid9LVcC0cS2lP)，点「在 WorkBuddy 打开」。商店版把编剧和制作合成一个入口，实际版本见详情页。下面两种方式用于安装仓库里的两个独立技能。
+
 ### 方式一：通过 `skills` CLI 安装
 
 ```bash
@@ -139,7 +175,7 @@ cp -R short-drama-craft-skill/skills/* ~/.claude/skills/
 short-drama-craft-skill/
 ├── README.md
 ├── LICENSE
-├── assets/                                          # 四片剧照、六场景能力对照、前后对比与光流/非刚性审计（无 EXIF）
+├── assets/                                          # 五部短剧的实帧、修复对比与运动检查图（无 EXIF）
 │   ├── kunlun7-vertical-showcase.jpg
 │   ├── kunlun7-before-after-cases.jpg
 │   ├── kunlun7-nonrigid-motion-qc.jpg
@@ -171,7 +207,11 @@ short-drama-craft-skill/
     │       └── estimate_script.py                   # 纯标准库内存估时、VO 占比统计与单句 >44 字超载/心理词预警
     └── short-drama-craft/
         ├── SKILL.md                                 # 制作任务索引和检查入口
+        ├── templates/first-cut/                     # 三镜剧本、分镜、视频提示词与剪辑单
         ├── references/
+        │   ├── idea-to-film.md                      # 从一句创意到第一版 MP4
+        │   ├── video-access.md                      # 已有素材、网页试拍与视频 API 引导
+        │   ├── workbuddy.md                         # 《杯酒释兵权》试拍、续拍与剪辑实例
         │   ├── production-contract.md               # 阶段边界、文件所有权、JSON 字段与帧采样契约
         │   ├── quality-pyramid.md                   # 质量倒金字塔与纠错升级规则
         │   ├── postmortem-and-methodology.md        # 音画同出复盘、原照锁脸、字速盲听、古建器物考据与配乐避审
@@ -182,6 +222,7 @@ short-drama-craft-skill/
         └── scripts/
             ├── edit_plan.py                         # 剪辑单校验、整数帧时间轴、字幕和幕次范围
             ├── run_quality_gates.py                 # 检查当前已有的剧本、提示词、剪辑单和指定成片
+            ├── check_workbuddy_takes.py             # 只读核对工作台视频请求与本地原片
             ├── audit_drama_plan.py                  # 自动检查提示词与竖屏计划（含字速、推拉门、水陆分区、反冻结词、防ZERO印字、预画光束与跳切）
             ├── audit_actor_motion.py                # 抵消镜头缩放和平移后筛查低运动片段
             ├── check_delivery_qc.py                 # 独立零依赖交付质检（faststart/BT.709/CFR/LUFS/黑冻闪帧/联动同步）

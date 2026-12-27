@@ -17,7 +17,7 @@ import re
 import subprocess as sp
 from pathlib import Path
 
-from edit_plan import FPS, MUSIC_TOLERANCE, PAN_THRESHOLD, SOURCE_TOLERANCE, Cut, EditPlan, PlanError, load_plan
+from edit_plan import FPS, MUSIC_TOLERANCE, PAN_THRESHOLD, SOURCE_TOLERANCE, Cut, EditPlan, PlanError, load_plan, spoken_text
 
 LONG_PROP_RE = re.compile(
     r"\b(?:bow|war\s+bow|longbow|recurve\s+bow|spear|halberd|lance|staff(?!\s+(?:id\b|badge\b|card\b|lanyard\b|member\b))|pike)\b|战弓|硬弓|强弓|长弓|角弓|长枪|长矛|长戟",
@@ -45,9 +45,9 @@ MULTI_SUBJ_RE = re.compile(
     r"<Subject\s+2>|\b(?:two|three|both)\s+(?:men|women|soldiers|guards|mutineers|people|figures|subjects)\b|双人|两人|三人|二人",
     re.I,
 )
-DIALOGUE_RE = re.compile(r"<d>|\[Chinese\]|\[English\]|口型|对白")
+DIALOGUE_RE = re.compile(r"<d>|\[Chinese\]|\[English\]|口型|(?<!无)(?<!没有)对白")
 BYSTANDER_LOCK_RE = re.compile(
-    r"\bsilent\b|lips?\s+(?:are\s+|stay[s]?\s+|remain[s]?\s+)?(?:firmly\s+|tightly\s+)?(?:closed|shut|sealed)|zero\s+dialogue|闭口|不开口|保持沉默|闭嘴",
+    r"\bsilent\b|lips?\s+(?:are\s+|stay[s]?\s+|remain[s]?\s+)?(?:firmly\s+|tightly\s+)?(?:closed|shut|sealed)|zero\s+dialogue|闭口|不开口|不说话|保持沉默|闭嘴",
     re.I,
 )
 
@@ -63,6 +63,9 @@ RIGID_PROP_RE = re.compile(
 DURATION_LINE_RE = re.compile(r"^(?:-[ \t]*)?(?:时长：|duration:)[ \t]*(\d+(?:\.\d+)?)[ \t]*s\b", re.I | re.M)
 FRAME_MODE_RE = re.compile(r"^-[ \t]*(?:模式：|mode:)[ \t]*first_(?:last_)?frame\b", re.I | re.M)
 DIALOGUE_TAG_RE = re.compile(r"<d>(.*?)</d>", re.S)
+CHINESE_PROMPT_RE = re.compile(
+    r"^(?:###[ \t]+可复制提示词|实际提交提示词（逐字）：)[ \t]*\n(?:[ \t]*\n)*>[ \t]*(.+)$", re.M
+)
 TRACK_RE = re.compile(r"-\s*独立音轨\s+L(\d+)\s*·\s*([^｜|]+?)\s*[｜|]\s*<d>(.+?)</d>")
 LAUGH_MOD_RE = re.compile(r"\b(?:chuckl\w*|laugh\w*|giggl\w*)\b", re.I)
 
@@ -139,10 +142,31 @@ def add_finding(findings: list[dict], severity: str, code: str, target: str, mes
     findings.append({"severity": severity, "code": code, "target": target, "message": message})
 
 
-def spoken_text(text: str) -> str:
-    # Ignore speaker labels, language tags, whitespace and punctuation.
-    text = re.sub(r"【[^】]+】|\[[A-Za-z-]+\]", "", text)
-    return "".join(ch for ch in text.casefold() if ch.isalnum())
+def normalize_prompt(sec: str, uid: str, findings: list[dict]) -> tuple[str, bool]:
+    """Read a single Chinese submission in place, preserving independent track order."""
+    match = CHINESE_PROMPT_RE.search(sec)
+    if not match or match[1].lstrip().startswith(PROMPT_REQUIRED_FIELDS):
+        return sec, False
+    body = match[1]
+    tagged = re.sub(r"“([^“”]*)”", r"<d>\1</d>", body)
+    lines = [spoken_text(s) for s in DIALOGUE_TAG_RE.findall(tagged)]
+    if ("<d>" in body or "</d>" in body or "“" in tagged or "”" in tagged or "" in lines
+            or not count_cjk(DIALOGUE_TAG_RE.sub("", tagged))
+            or (not lines and not re.search(r"无对白|没有对白|不说话|不开口|无人声", body))):
+        add_finding(findings, "ERROR", "CHINESE_PROMPT_FORMAT", uid,
+                    "写明画面和动作。同期台词用成对的“”标出，物件文字用「」。没有同期对白时写明无对白。")
+    model_text = re.sub(r"^-[ \t]*独立音轨.*$", "", sec, flags=re.M)
+    if match[0].startswith("实际提交") and any(
+            line.lstrip().startswith(PROMPT_REQUIRED_FIELDS) for line in re.findall(r"^>(.*)$", sec, re.M)):
+        # Older projects recorded a parallel tagged transcript. Never count it twice.
+        if "".join(lines) != "".join(map(spoken_text, DIALOGUE_TAG_RE.findall(model_text))):
+            add_finding(findings, "ERROR", "PROMPT_TRANSCRIPT_MISMATCH", uid,
+                        "实际提交的台词与另记的 <d> 台词不同。按原声核对后只保留一份中文提示词。")
+        return sec, False
+    if len(re.findall(r"^>", sec, re.M)) != 1 or "<d>" in model_text:
+        add_finding(findings, "ERROR", "CHINESE_PROMPT_FORMAT", uid,
+                    "只用一行 > 写实际提交的中文提示词。独立音轨另列，勿重复录入台词或混用结构字段。")
+    return sec[:match.start(1)] + tagged + sec[match.end(1):], True
 
 
 def audit_prompts_file(path: Path, findings: list[dict], units: dict[str, list[str]], tracks: dict) -> int:
@@ -163,6 +187,8 @@ def audit_prompts_file(path: Path, findings: list[dict], units: dict[str, list[s
             continue
 
         is_still = uid.startswith("SHOT-")
+        if not is_still:
+            sec, native = normalize_prompt(sec, uid, findings)
         dur_m = DURATION_LINE_RE.search(sec)
         units[uid] = [] if is_still else [spoken_text(s) for s in DIALOGUE_TAG_RE.findall(sec)]
         # Keep existing prompt checks, excluding dialogue added in the separate mix.
@@ -181,8 +207,9 @@ def audit_prompts_file(path: Path, findings: list[dict], units: dict[str, list[s
                 add_finding(findings, "ERROR", "PROMPT_CONTRACT_MISSING", uid, "Add a non-empty > first-frame prompt.")
         else:
             frame_mode = FRAME_MODE_RE.search(sec)
-            fields = PROMPT_REQUIRED_FIELDS[-3:] if frame_mode else PROMPT_REQUIRED_FIELDS
+            fields = () if native else PROMPT_REQUIRED_FIELDS
             if frame_mode:
+                fields = fields[-3:]
                 audio = re.findall(r"^-[ \t]*(?:参考音频：|reference_audio:)(.*)$", sec, re.M)
                 if any(a.strip().casefold() not in ("", "无", "n/a", "none") for a in audio):
                     add_finding(findings, "ERROR", "PROMPT_MODE_CONFLICT", uid,
@@ -371,7 +398,7 @@ def audit_vertical_plan(plan_path: Path, base_dir: Path | None, skip_media: bool
                 captions_checked += 1
                 if captions not in dialogue:
                     add_finding(findings, "WARN", "DIALOGUE_TEXT_MISMATCH", cid,
-                                f"Check subtitles against {unit} <d> and the source audio. "
+                                f"Check subtitles against {unit} dialogue and the source audio. "
                                 "Fix the earliest changed line or confirm an intentional adaptation.")
         if not skip_media:
             if not src.is_file():

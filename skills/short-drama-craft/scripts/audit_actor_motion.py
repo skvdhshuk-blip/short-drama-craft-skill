@@ -247,7 +247,7 @@ def analyze_segment(
                 "severity": "ERROR",
                 "code": "FROZEN_STATUE",
                 "target": label,
-                "message": f"Near-static human shot (raw_mad={avg_raw:.2f}, actor_nr={avg_nr:.2f}). Add visible breathing, blinking, and motivated limb/head motion.",
+                "message": f"Near-static shot (raw_mad={avg_raw:.2f}, actor_nr={avg_nr:.2f}). Check gaze, breath and hand motion in context before a retake.",
             }
         )
     elif avg_nr < 6.5:
@@ -274,9 +274,16 @@ def analyze_segment(
                 "severity": "WARN",
                 "code": "FROZEN_SUBWINDOW",
                 "target": label,
-                "message": f"Frozen head/tail hold detected (min_nr={min_nr:.2f}, max_nr={max_nr:.2f}, windows={[round(v, 2) for v in nrs]}). Trim in/out or re-roll.",
+                "message": f"Low-motion interval (min_nr={min_nr:.2f}, max_nr={max_nr:.2f}). Check for an intentional pause before trimming.",
             }
         )
+
+    if findings:
+        i = idxs[nrs.index(min_nr)]
+        start, end = round(t_start + i / fps, 3), round(t_start + (i + step) / fps, 3)
+        for finding in findings:
+            finding["review_s"] = [start, end]
+            finding["message"] += f" Least motion sampled at {start:.3f}–{end:.3f}s."
 
     return {
         "region": region,

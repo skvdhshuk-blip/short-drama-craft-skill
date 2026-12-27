@@ -148,9 +148,13 @@ format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709
 | 哪一镜开始漂移 | `python3 scripts/verify_av_sync.py --plan "$EP/vertical_plan.json" --master "$MASTER" --json`。核对解码帧数、流时差、各字幕镜头的偏差和 `unverified`。找不到源音轨时无法验证那一镜 |
 | 人物是否疑似僵硬 | `python3 scripts/audit_actor_motion.py --master "$MASTER" --plan "$EP/vertical_plan.json" --crop-9x16 --sheet motion.jpg --strict`。确认纯物件镜号后可加 `--exclude D02,D15` |
 
+安静开场时先保留表演。`verify_av_sync.py` 会先取开头最多 2.2 秒，太轻就从保留段内找有声部分，扣除取样偏移后再比较切点。`reference_offset_s` 是相对剪辑段开头的取样位置。整段太短或太静仍列入 `unverified`。该检查衡量拼接偏移，字幕出现时机另用[原片标记](production-contract.md)核对。
+
 运动筛查按计划切段。总检查对横版固定构图取计划中心附近的 9:16 窗口，横移镜头保留全幅以免人物移出，竖版直接检查原画面。单独运行时去掉 `--crop-9x16` 可对比横版全幅。报告的 `region` 标明测量区域，`actor_nr` 是抵消缩放和平移后的画面变化量。烟雾和闪光也会改变它。检查低值片段的首尾及告警位置，短到无法测量的镜头单独观看。
 
 ### 4.1 技术结果和表演判断分开记录
+
+`frozen_frames` 会列出成片里连续低变化超过 4 秒的区间。人物检查中 `review_s` 标出这镜采样里动作最小的一小段，按输入视频的时间回看前后动作。低帧差也可能来自有意的对峙。核实眼神、手指和呼吸，保留原始结果。不要为了过检批量放大画面或剪掉停顿。
 
 用同一剪辑单重复传 `--master`，总检查的 `motion_review` 按镜号归并，保留各版文件名和原因。只排除经确认不测人物表演的镜头。明确写出有多少镜参加、哪些没测，始终保留原始严格检查结果。
 
