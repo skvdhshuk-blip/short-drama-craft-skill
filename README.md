@@ -45,6 +45,7 @@ npx skills add skvdhshuk-blip/short-drama-craft-skill
 | 两张角色图 | 让这两个人演古装对手戏。先换装定妆，再挑最难的一镜试拍。 | [定妆与分镜](skills/short-drama-craft/references/script-keyframe-and-prompt-craft.md) |
 | 还没选视频工具 | 先看内置工具能拍什么、要多少积分。用不了就给我能粘到网页的试拍稿。 | [视频工具与 API](skills/short-drama-craft/references/video-access.md) |
 | 拍到一半的项目 | 上次提交超时了。对照制作记录和已有原片，告诉我还缺哪几镜，先别重发。 | [中断续拍](skills/short-drama-craft/references/workbuddy.md) |
+| 同一个角色像换了声音 | 主角后半段像在打电话。找出从哪一句开始，比较原片和横竖两版，先别重拍。 | [跨镜声线回听](skills/short-drama-craft/references/voice-continuity.md) |
 | 一版粗剪 | 把宴席剪短 10 秒，保留那声“坐”和举杯后的停顿，另存一版竖屏。 | [保留关键动作与台词](skills/short-drama-craft/references/production-contract.md#剪短前标记关键字和动作) |
 
 拍新画面时，可以用已授权的内置工具、生成网页或外部视频 API。先核对要发送的素材和单镜费用，再试拍。技能免费，视频服务可能另收费。密钥留在本机或连接器里。

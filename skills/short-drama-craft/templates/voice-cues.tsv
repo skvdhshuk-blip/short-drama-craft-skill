@@ -1,0 +1,5 @@
+speaker	cue	start	end	guide	baseline
+陈默	C01	0.50	2.20	none	1
+林曜	L01	2.40	3.90	lin-v1	1
+陈默	C02	4.25	6.10	none	1
+陈默	C03	7.10	9.30	chen-v1	0

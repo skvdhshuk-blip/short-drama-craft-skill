@@ -46,6 +46,18 @@ python3 "$TOOLS/run_quality_gates.py" --project-dir "$EP" \
 
 查看 `skipped` 了解未测项，按 `motion_review` 中的镜号回看。同步检查能定位声音偏移，嘴型、停顿和人物反应仍需对照片段判断。
 
+## 检查同一角色的前后声线
+
+将[示例表](../skills/short-drama-craft/templates/voice-cues.tsv)复制到单集目录，按成片实听填写角色、台词、起止时间和实际参考版本。把每位角色已认可的对白标成基准。以下检查另需 NumPy 1.20+。
+
+```bash
+python3 "$TOOLS/voice_check.py" "$EP/横屏版.mp4" "$EP/声线回听.tsv"
+python3 "$TOOLS/run_quality_gates.py" --project-dir "$EP" --master 横屏版.mp4 \
+  --master 竖屏版.mp4 --voice-cues 声线回听.tsv --json
+```
+
+只有对白时间一致时两版才共用表格。先听反馈位置和参考变化点，再看频段差异。`REVIEW` 用于[人工回听](../skills/short-drama-craft/references/voice-continuity.md)，不会自动判成换人或触发重拍。旧项目不传 `--voice-cues` 时检查项照旧。
+
 ## 只检查一个问题
 
 下表的 `clip.mp4`、`videos/` 和 `audit.json` 需要换成自己的文件。脚本名称链接到用法和参数。

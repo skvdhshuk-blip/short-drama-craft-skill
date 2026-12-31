@@ -140,6 +140,8 @@ format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709
 
 ## 4. 交付时看哪些证据
 
+同一角色前后听起来像换了人、出现电话感或电流声时，按[声线回听](voice-continuity.md)从原片查到导出。先听反馈位置和邻句，横竖版各查一遍。音画同步、响度合格不能代替对白回听。
+
 从本技能目录运行。用实际路径设置 `EP` 和 `MASTER`。如果已用[总检查](../scripts/run_quality_gates.py)验证同一版本，下面的单项命令只用于定位问题。
 
 | 证据 | 命令与判读 |

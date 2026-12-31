@@ -102,6 +102,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--project-dir", type=Path, required=True, help="Episode directory.")
     ap.add_argument("--master", type=Path, action="append", default=[], help="MP4 relative to the episode or absolute. Repeat for both masters.")
+    ap.add_argument("--voice-cues", type=Path, help="Optional character cue TSV on the shared master timeline.")
     ap.add_argument("--profile", choices=("auto", "douyin", "widescreen"), default="auto", help="Default: detect each master's orientation.")
     ap.add_argument("--motion-exclude", default="", help="Comma-separated object-only clip IDs to skip.")
     ap.add_argument("--target-seconds", type=float, help="Optional screenplay target for the estimator.")
@@ -112,6 +113,8 @@ def main() -> int:
     ap.add_argument("--json", action="store_true", help="Include each check's structured report.")
     args = ap.parse_args()
 
+    if args.voice_cues and (not args.master or args.skip_media):
+        ap.error("--voice-cues requires --master without --skip-media.")
     project = args.project_dir.resolve()
     if not project.is_dir():
         ap.error(f"Project directory not found: {project}")
@@ -137,9 +140,9 @@ def main() -> int:
             if c["status"] != "PASS" or c["check"] in ("av_sync", "loudness", "true_peak"):
                 print(f"  [{c['status']}] {c['check']}: {c['value']} ({c['detail']})")
 
-    def check(name: str, script: Path, *params: str) -> dict:
+    def check(name: str, script: Path, *params: str, strict: bool = True) -> dict:
         cmd = [sys.executable, str(script), *params, "--json"]
-        if args.strict:
+        if args.strict and strict:
             cmd.append("--strict")
         if not args.json:
             print(f"[RUN] {name}", flush=True)
@@ -216,6 +219,8 @@ def main() -> int:
                 skipped[f"subtitles:{srt}"] = "No same-name companion SRT."
         delivery = check(f"delivery:{master}", SCRIPTS / "check_delivery_qc.py",
                          str(master), "--profile", args.profile, *plan)
+        if args.voice_cues:
+            check(f"voice:{master}", SCRIPTS / "voice_check.py", str(master), str(args.voice_cues), strict=False)
         passed = delivery["ok"]
         if not plan:
             skipped[f"sync:{master}"] = "No vertical_plan.json."
